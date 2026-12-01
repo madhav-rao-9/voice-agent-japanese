@@ -204,8 +204,10 @@ def main():
         rows = con.execute(
             "SELECT id, role, text FROM transcripts WHERE session = ? ORDER BY id", (session,)
         ).fetchall()
-        if not any(role == "user" for _, role, _ in rows):
-            print(f"\n=== Session {session} === no user turns, skipped")
+        user_lines = sum(role == "user" for _, role, _ in rows)
+        if user_lines < learner_profile.MIN_USER_LINES:
+            #too short to be worth an API call (e.g. just a greeting); marked done so it's never retried
+            print(f"\n=== Session {session} === only {user_lines} user line(s), skipped")
             con.execute("INSERT INTO grammar_sessions (session, analyzed_at) VALUES (?, ?)", (session, time.time()))
             con.commit()
             continue

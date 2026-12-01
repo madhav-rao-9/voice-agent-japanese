@@ -7,10 +7,13 @@ from livekit.plugins.turn_detector.multilingual import MultilingualModel
 from datetime import datetime
 from voicevox_tts import VoicevoxTTS, JapaneseSentenceTokenizer
 from learner_profile import load_profile
-import os, asyncio, sqlite3, subprocess, sys
+import os, asyncio, json, logging, sqlite3, subprocess, sys
 
 #load env
 load_dotenv(".env")
+logger = logging.getLogger("jp-agent")
+HERE = os.path.dirname(os.path.abspath(__file__))
+DB_PATH = os.path.join(HERE, "transcripts.db")  # same file as ui_server.py, whatever the cwd
 
 class Assistant(Agent):
     """Basic voice agent"""
@@ -88,11 +91,23 @@ async def entrypoint(ctx: agents.JobContext):
     #start the session
     await session.start(
         room = ctx.room,
-        agent=Assistant(load_profile())
+        agent=Assistant(load_profile(DB_PATH))
     )
 
+    #per-turn latency of the cascade (STT → end of turn → LLM → TTS), one log line per reply
+    @session.on("conversation_item_added")
+    def log_latency(ev):
+        m = getattr(ev.item, "metrics", None) or {}
+        if getattr(ev.item, "role", None) == "assistant" and m:
+            fmt = lambda k: f"{m[k]:.2f}s" if k in m else "-"
+            logger.info(f"latency e2e={fmt('e2e_latency')} llm_ttft={fmt('llm_node_ttft')} "
+                        f"tts_ttfb={fmt('tts_node_ttfb')}")
+        elif getattr(ev.item, "role", None) == "user" and m:
+            logger.info(f"latency stt={m.get('transcription_delay', 0):.2f}s "
+                        f"end_of_turn={m.get('end_of_turn_delay', 0):.2f}s")
+
     async def save_transcript():
-        con = sqlite3.connect("transcripts.db")
+        con = sqlite3.connect(DB_PATH)
         con.execute("""
             CREATE TABLE IF NOT EXISTS transcripts (
                 id        INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -101,31 +116,33 @@ async def entrypoint(ctx: agents.JobContext):
                 text      TEXT,
                 interrupted INTEGER,
                 created_at  REAL,
-                room        TEXT
+                room        TEXT,
+                metrics     TEXT
             )
         """)
-        #migrate tables created before the room name was stored (the browser UI looks sessions up by room)
+        #migrate tables created before the room name / latency metrics were stored
         columns = {name for (_, name, *_) in con.execute("PRAGMA table_info(transcripts)")}
-        if "room" not in columns:
-            con.execute("ALTER TABLE transcripts ADD COLUMN room TEXT")
+        for column in ("room", "metrics"):
+            if column not in columns:
+                con.execute(f"ALTER TABLE transcripts ADD COLUMN {column} TEXT")
         session_id = ctx.job.id
         for msg in session.history.messages():
             if msg.role not in ("user", "assistant"):
                 continue
             con.execute(
-                "INSERT INTO transcripts (session, role, text, interrupted, created_at, room) VALUES (?, ?, ?, ?, ?, ?)",
-                (session_id, msg.role, msg.text_content, int(msg.interrupted), msg.created_at, ctx.room.name),
+                "INSERT INTO transcripts (session, role, text, interrupted, created_at, room, metrics) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (session_id, msg.role, msg.text_content, int(msg.interrupted), msg.created_at, ctx.room.name,
+                 json.dumps(msg.metrics) if msg.metrics else None),
             )
         con.commit()
         con.close()
 
         #analyze the session and rebuild the learner profile in a detached process, so it
         #outlives the agent and the next session starts with an up-to-date profile
-        here = os.path.dirname(os.path.abspath(__file__))
-        with open(os.path.join(here, "grammar_police.log"), "a") as log:
+        with open(os.path.join(HERE, "grammar_police.log"), "a") as log:
             subprocess.Popen(
                 [sys.executable, "grammar_police.py"],
-                cwd=here, stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
+                cwd=HERE, stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
             )
 
     ctx.add_shutdown_callback(save_transcript)

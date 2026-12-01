@@ -1,6 +1,7 @@
-import io, re, wave
+import asyncio, io, re, wave
 import aiohttp
-from livekit.agents import tts, tokenize
+from livekit.agents import tts, tokenize, utils, APIConnectionError, APIStatusError, APITimeoutError
+from livekit.agents.types import DEFAULT_API_CONNECT_OPTIONS, APIConnectOptions
 from livekit.agents.tokenize import token_stream
 from livekit.agents.utils import shortuuid
 from livekit import rtc
@@ -35,11 +36,13 @@ class VoicevoxTTS(tts.TTS):
         self._speaker = speaker
         self._base_url = base_url
 
-    def synthesize(self, text: str, *, conn_options=None) -> "tts.ChunkedStream":
+    def synthesize(
+        self, text: str, *, conn_options: APIConnectOptions = DEFAULT_API_CONNECT_OPTIONS
+    ) -> "tts.ChunkedStream":
         return VoicevoxStream(self, text, conn_options=conn_options)
 
 class VoicevoxStream(tts.ChunkedStream):
-    def __init__(self, tts_instance, text, *, conn_options=None):
+    def __init__(self, tts_instance, text, *, conn_options: APIConnectOptions):
         super().__init__(tts=tts_instance, input_text=text, conn_options=conn_options)
 
     async def _run(self, output_emitter) -> None:
@@ -50,20 +53,33 @@ class VoicevoxStream(tts.ChunkedStream):
             mime_type="audio/pcm",
         )
 
-        async with aiohttp.ClientSession() as session:
+        #errors are raised as LiveKit API errors so the framework retries them instead of dropping the audio
+        session = utils.http_context.http_session()
+        timeout = aiohttp.ClientTimeout(total=self._conn_options.timeout)
+        try:
             async with session.post(
                 f"{self._tts._base_url}/audio_query",
-                params={"text": self._input_text, "speaker": self._tts._speaker}
+                params={"text": self._input_text, "speaker": self._tts._speaker},
+                timeout=timeout,
             ) as r:
+                if r.status >= 400:
+                    raise APIStatusError(f"audio_query failed: {await r.text()}", status_code=r.status)
                 query = await r.json()
             query["outputSamplingRate"] = 24000  # AivisSpeech defaults to 44.1kHz; emitter expects 24kHz
 
             async with session.post(
                 f"{self._tts._base_url}/synthesis",
                 params={"speaker": self._tts._speaker},
-                json=query
+                json=query,
+                timeout=timeout,
             ) as r:
+                if r.status >= 400:
+                    raise APIStatusError(f"synthesis failed: {await r.text()}", status_code=r.status)
                 wav_bytes = await r.read()
+        except asyncio.TimeoutError as e:
+            raise APITimeoutError() from e
+        except aiohttp.ClientError as e:
+            raise APIConnectionError(f"is AivisSpeech running at {self._tts._base_url}?") from e
 
         with io.BytesIO(wav_bytes) as buf:
             with wave.open(buf) as wf:

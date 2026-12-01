@@ -6,23 +6,22 @@ A voice AI agent for improving Japanese conversational skill: talk freely, get g
 
 ## Stack
 
-- **Runtime:** Python 3.9+, managed with `uv`
+- **Runtime:** Python 3.10+, managed with `uv`
 - **Voice pipeline:** LiveKit Agents framework (`livekit-agents`)
 - **STT:** Deepgram `nova-3` (cloud, `language="ja"`) via `livekit-plugins-deepgram`
 - **LLM (conversation):** Claude Sonnet 5.5 (`claude-sonnet-5-5`) via `livekit-plugins-anthropic`, key from `CLAUDE_API_KEY` (the plugin defaults to `ANTHROPIC_API_KEY`, so it is passed explicitly)
-- **TTS:** AivisSpeech (local, VOICEVOX-compatible HTTP API at `http://127.0.0.1:10101`, speaker コハク/ノーマル `1878365376`) — custom `VoicevoxTTS` plugin in `voicevox_tts.py` (also works with VoiceVox on port 50021). Wrapped in `tts.StreamAdapter` with `JapaneseSentenceTokenizer` so replies are synthesized sentence by sentence
+- **TTS:** AivisSpeech (local, VOICEVOX-compatible HTTP API at `http://127.0.0.1:10101`, speaker コハク/ノーマル `1878365376`) — custom `VoicevoxTTS` plugin in `voicevox_tts.py` (also works with VoiceVox on port 50021). Wrapped in `tts.StreamAdapter` with `JapaneseSentenceTokenizer` so replies are synthesized clause by clause (first audio ≈0.6–1s per chunk locally); HTTP errors/timeouts are raised as LiveKit `APIError`s so the framework retries them
 - **VAD:** Silero
 - **Turn detection:** LiveKit `MultilingualModel` (supports Japanese) — reads the transcript to tell a mid-sentence pause from a finished turn; endpointing waits 0.5–5.0s
 - **Grammar feedback:** `grammar_police.py` — Claude Sonnet 5.5 (`claude-sonnet-5-5`) reviews user turns in `transcripts.db`, maps mistakes to `bunpro_grammar_points.csv`, writes to the `grammar_feedback` table (including the turn's text and a full corrected sentence); one API call per session, tracked (with session-level patterns) in `grammar_sessions`
 - **Learner profile:** `learner_profile.py` — one Sonnet call per rebuild (details below); injected into the agent's instructions under 「# ユーザーについて」 at session start
-- **Unused local fallback:** `kotoba_stt.py` (kotoba-whisper-v2.0 on MPS) is still in the repo but not wired in
 
 ## Files
 
 | File | Role |
 |---|---|
 | `livekit_agent_conversation.py` | The agent: `Assistant` (system prompt + injected profile), `entrypoint` (pipeline config, greeting), shutdown callback that saves the transcript and starts `grammar_police.py` |
-| `voicevox_tts.py` | `VoicevoxTTS` plugin (`/audio_query` → `/synthesis`) and `JapaneseSentenceTokenizer` (splits on 。！？) |
+| `voicevox_tts.py` | `VoicevoxTTS` plugin (`/audio_query` → `/synthesis`) and `JapaneseSentenceTokenizer` (splits on 。、！？) |
 | `grammar_police.py` | Post-session grammar analysis; owns `grammar_feedback` / `grammar_sessions` schema and migrations; rebuilds the profile after analyzing |
 | `learner_profile.py` | Builds and loads the learner profile; owns the `learner_profile` schema and migrations |
 | `review.py` | CLI viewer for mistakes; `session_review()` returns one session as a dict (used by `ui_server.py`), `print_session()` renders it (also used by `grammar_police.py` for its log output) |
@@ -30,7 +29,6 @@ A voice AI agent for improving Japanese conversational skill: talk freely, get g
 | `ui_server.py` | Browser UI backend (stdlib `http.server`): serves `index.html`, `GET /api/token` (LiveKit token + new `jp-…` room), `GET /api/review?room=` (`saving` → `analyzing` → `done` + `review.session_review` data + `card`), `GET /api/stats` (`stats.compute_stats`) |
 | `stats.py` | Progress statistics: `compute_stats()` (heatmap, streaks, weekly volume/accuracy/mistake types, correct rate, weak spots, fixed points, JLPT levels, turn length, topics) and `session_card()` for the end-of-session card. `uv run python stats.py` prints the JSON |
 | `index.html` | Browser UI (Frutiger Aero theme: static marbled blue-green swirl background, glass pane, nav rail 練習/記録): one gel orb (`#btn`) is Start/Stop, shows the agent state by colour/motion and the mic level (`--level` on `#stage`); layout switches on `body[data-phase|data-state|data-view]`; live captions, end-of-session review with session card; Statistics view (`#stats`) with hand-written SVG charts. Plain JS, `livekit-client` UMD pinned on jsDelivr |
-| `Code_Documentation.MD` | Older free-form notes |
 
 ## Data flow
 
@@ -44,9 +42,9 @@ A voice AI agent for improving Japanese conversational skill: talk freely, get g
 
 Never commit it — it contains personal conversations (`*.db` is gitignored). Schemas are created/migrated in code (`CREATE TABLE IF NOT EXISTS` + `ALTER TABLE ADD COLUMN` for missing columns); keep migrations additive so old databases keep working.
 
-- **`transcripts`** — `id, session, role ('user'|'assistant'), text, interrupted, created_at, room`. `room` is the LiveKit room name (added later, NULL on old rows); the browser UI uses it to find its session, since `session` is the job id. User text is raw STT output; consecutive user rows are often fragments of one utterance.
+- **`transcripts`** — `id, session, role ('user'|'assistant'), text, interrupted, created_at, room, metrics`. `metrics` is the per-turn latency JSON from LiveKit (`ChatMessage.metrics`: `transcription_delay`, `end_of_turn_delay` on user rows; `llm_node_ttft`, `tts_node_ttfb`, `e2e_latency` on assistant rows; NULL on old rows). The agent also logs these as `latency …` lines. `room` is the LiveKit room name (added later, NULL on old rows); the browser UI uses it to find its session, since `session` is the job id. User text is raw STT output; consecutive user rows are often fragments of one utterance.
 - **`grammar_feedback`** — one row per issue, or one row per issue-free turn. `transcript_id` is the *last* fragment of the turn. `status` ∈ `correct | incorrect | unnatural | asr_unclear`; `type` ∈ `particle | wa_ga | conjugation | filler | word_choice | register | other` (NULL on issue-free rows); `span → correction`, `note` (English, <15 words), `bunpro_key`/`bunpro_url` (only if the key exists in the CSV), `text` (whole grouped turn), `corrected` (whole turn corrected, same register). Rows from before `text`/`corrected` existed have them NULL.
-- **`grammar_sessions`** — `session` (PK), `patterns` (JSON list of session-level habits), `analyzed_at`. A session in here is never re-analyzed; a failed analysis is not inserted, so it's retried next run. Sessions with no user turns are marked done with no patterns.
+- **`grammar_sessions`** — `session` (PK), `patterns` (JSON list of session-level habits), `analyzed_at`. A session in here is never re-analyzed; a failed analysis is not inserted, so it's retried next run. Sessions with fewer than `learner_profile.MIN_USER_LINES` (3) user lines are marked done with no patterns and no API call, so greeting-only sessions cost nothing and don't trigger a profile rebuild.
 - **`learner_profile`** — append-only, latest row wins: `level`, `profile` (~120-word English summary), `facts`, `topics`, `recent_sessions` (JSON lists), `created_at`.
 
 ## Prompting notes
