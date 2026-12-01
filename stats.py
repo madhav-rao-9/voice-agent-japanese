@@ -10,12 +10,11 @@ would merge days of practice into one. Minutes are estimated from the first to t
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
 import json, re, sqlite3, time
-from learner_profile import latest_profile, recency_weight
+from learner_profile import LEVELS, latest_profile, recency_weight
 
 BLOCK_GAP = 30 * 60
 ROLLING = 3
 FIXED_MIN_MISSES, FIXED_RECENT_BLOCKS, FIXED_MIN_TURNS = 2, 3, 5
-LEVELS = ["N5", "N4", "N3", "N2", "N1"]
 _NOT_COUNTED = re.compile(r"[\s、。，．,.！？!?「」『』…ー〜~]")
 
 

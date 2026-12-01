@@ -1,8 +1,9 @@
 from dotenv import load_dotenv
 import json, os, sqlite3, time
 
-#load env
-load_dotenv(".env")
+#load env (relative to this file, so it works from any folder)
+HERE = os.path.dirname(os.path.abspath(__file__))
+load_dotenv(os.path.join(HERE, ".env"))
 
 MODEL = "claude-sonnet-5-5"
 HALF_LIFE_DAYS = 14  # a mistake counts half as much after two weeks
@@ -76,9 +77,14 @@ def gather_stats(con, points):
     for spot in weak_spots:
         spot["score"] = round(spot["score"], 2)
 
-    #status trend: one status per user turn, last 3 sessions vs. earlier
-    sessions = [s for (s,) in con.execute("SELECT session FROM transcripts GROUP BY session ORDER BY MIN(id)")]
-    recent = set(sessions[-3:])
+    #sessions long enough to be graded (shorter ones are skipped by grammar_police.py)
+    substantial = [s for (s,) in con.execute(
+        "SELECT session FROM transcripts GROUP BY session HAVING SUM(role = 'user') >= ? ORDER BY MIN(id)",
+        (MIN_USER_LINES,),
+    )]
+
+    #status trend: one status per user turn, last 3 graded sessions vs. earlier
+    recent = set(substantial[-3:])
     counts = {"recent": {}, "earlier": {}}
     for session, status in con.execute("""
         SELECT t.session, f.status FROM (
@@ -99,10 +105,6 @@ def gather_stats(con, points):
     ]
 
     #full dialogue (both roles) of the last sessions, for facts, topics, and summaries
-    substantial = [s for (s,) in con.execute(
-        "SELECT session FROM transcripts GROUP BY session HAVING SUM(role = 'user') >= ? ORDER BY MIN(id)",
-        (MIN_USER_LINES,),
-    )]
     recent_sessions = []
     for session in substantial[-RECENT_SESSIONS:]:
         rows = con.execute(
@@ -194,7 +196,7 @@ def build_profile(client, con, points):
     print("\nRecent sessions:\n" + "\n".join(f"  - {r}" for r in recent))
 
 
-def load_profile(db_path="transcripts.db"):
+def load_profile(db_path=os.path.join(HERE, "transcripts.db")):
     """Return the latest profile as a dict, or None if no profile has been built yet."""
     con = sqlite3.connect(db_path)
     try:

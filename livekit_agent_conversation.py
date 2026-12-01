@@ -1,21 +1,25 @@
 from dotenv import load_dotenv
 from livekit import agents
-from livekit.agents import Agent, AgentSession, RunContext, tts
-from livekit.agents.llm import function_tool
+from livekit.agents import Agent, AgentSession, tts
+from livekit.agents import llm
 from livekit.plugins import anthropic, deepgram, silero
 from livekit.plugins.turn_detector.multilingual import MultilingualModel
-from datetime import datetime
 from voicevox_tts import VoicevoxTTS, JapaneseSentenceTokenizer
 from learner_profile import load_profile
-import os, asyncio, sqlite3, subprocess, sys
+from emotion_tags import MoodFilter
+import os, asyncio, json, logging, sqlite3, subprocess, sys
 
-#load env
-load_dotenv(".env")
+HERE = os.path.dirname(os.path.abspath(__file__))
+load_dotenv(os.path.join(HERE, ".env"))  # works from any folder
+logger = logging.getLogger("jp-agent")
+DB_PATH = os.path.join(HERE, "transcripts.db")  # same file as ui_server.py, whatever the cwd
 
 class Assistant(Agent):
     """Basic voice agent"""
 
-    def __init__(self, profile=None):
+    def __init__(self, profile=None, room=None):
+        self._room = room            #where the avatar's mood is published; None in tests
+        self._mood_task = None
         instructions = """# 役割
         あなたは日本語を勉強している人の会話練習の相手です。
         目的は、ユーザーが日本語でたくさん話せるようになることです。そのために、楽しい会話を続けることを一番大切にしてください。
@@ -29,15 +33,21 @@ class Assistant(Agent):
         - 質問は毎回しなくても大丈夫です。質問するときは、ユーザーが話した内容に関係のある質問を一つだけしてください。
         - 毎回同じ言葉で始めないでください。「いいですね」ばかりにならないように、反応を変えてください。
 
+        # 気持ちのしるし
+        - 返事の一番はじめに、その返事の気持ちを表すしるしを一つだけ付けてください。【普通】【うれしい】【びっくり】【かなしい】【おだやか】の中から選んでください。
+        - しるしは声には出ません。画面のキャラクターの表情を変えるためのものです。
+        - しるしは返事のはじめに一回だけです。文の途中や終わりには付けないでください。
+        - 毎回同じしるしにしないで、返事の内容に合うものを選んでください。
+
         # 会話の例
         ユーザー「昨日、映画を見るました」
-        「へえ、映画館ですか？それとも家で見ましたか？あ、『見るました』じゃなくて『見ました』ですね。」
+        「【普通】へえ、映画館ですか？それとも家で見ましたか？あ、『見るました』じゃなくて『見ました』ですね。」
 
         ユーザー「週末は友達とラーメンを食べました」
-        「わあ、友達とラーメン、楽しそうですね！最近寒いから、温かいラーメンは本当においしいですよね。何味のラーメンでしたか？」
+        「【うれしい】わあ、友達とラーメン、楽しそうですね！最近寒いから、温かいラーメンは本当においしいですよね。何味のラーメンでしたか？」
 
         ユーザー「仕事がとても忙しいです」
-        「それは大変ですね。忙しいと、休みの日もゆっくりできないですよね。最近、毎日遅くまで働いていますか？」"""
+        「【かなしい】それは大変ですね。忙しいと、休みの日もゆっくりできないですよね。最近、毎日遅くまで働いていますか？」"""
 
         #learner profile from past sessions (written in English by learner_profile.py)
         if profile:
@@ -61,6 +71,36 @@ class Assistant(Agent):
         - メモは英語ですが、返事は必ず日本語だけにしてください。"""
 
         super().__init__(instructions=instructions)
+
+    async def llm_node(self, chat_ctx, tools, model_settings):
+        """Takes the mood marker (【うれしい】 …) out of the reply as it streams, before it is spoken,
+        captioned or stored in the history, and passes the mood on to the avatar."""
+        mood = MoodFilter()
+        shown = False
+        async for chunk in Agent.default.llm_node(self, chat_ctx, tools, model_settings):
+            if isinstance(chunk, llm.ChatChunk) and chunk.delta and chunk.delta.content:
+                chunk.delta.content = mood.feed(chunk.delta.content)
+            elif isinstance(chunk, str):
+                chunk = mood.feed(chunk)
+            if mood.emotion and not shown:
+                shown = True
+                self._show_mood(mood.emotion)
+            if chunk != "":
+                yield chunk
+        rest = mood.flush()  #text held back in case it was a marker
+        if rest:
+            yield rest
+
+    def _show_mood(self, emotion):
+        #the browser reads this participant attribute (index.html); console mode has no room to tell.
+        #Not awaited: a slow or failed update should cost a facial expression, never delay the voice
+        try:
+            if self._room is None or not self._room.isconnected():
+                return
+            self._mood_task = asyncio.create_task(self._room.local_participant.set_attributes({"avatar.emotion": emotion}))
+            self._mood_task.add_done_callback(lambda task: task.cancelled() or task.exception())
+        except Exception:
+            pass
 
 async def entrypoint(ctx: agents.JobContext):
     """Entry point for the agent."""
@@ -88,11 +128,23 @@ async def entrypoint(ctx: agents.JobContext):
     #start the session
     await session.start(
         room = ctx.room,
-        agent=Assistant(load_profile())
+        agent=Assistant(load_profile(DB_PATH), room=ctx.room)
     )
 
+    #per-turn latency of the cascade (STT → end of turn → LLM → TTS), one log line per reply
+    @session.on("conversation_item_added")
+    def log_latency(ev):
+        m = getattr(ev.item, "metrics", None) or {}
+        if getattr(ev.item, "role", None) == "assistant" and m:
+            fmt = lambda k: f"{m[k]:.2f}s" if k in m else "-"
+            logger.info(f"latency e2e={fmt('e2e_latency')} llm_ttft={fmt('llm_node_ttft')} "
+                        f"tts_ttfb={fmt('tts_node_ttfb')}")
+        elif getattr(ev.item, "role", None) == "user" and m:
+            logger.info(f"latency stt={m.get('transcription_delay', 0):.2f}s "
+                        f"end_of_turn={m.get('end_of_turn_delay', 0):.2f}s")
+
     async def save_transcript():
-        con = sqlite3.connect("transcripts.db")
+        con = sqlite3.connect(DB_PATH)
         con.execute("""
             CREATE TABLE IF NOT EXISTS transcripts (
                 id        INTEGER PRIMARY KEY AUTOINCREMENT,
@@ -101,31 +153,33 @@ async def entrypoint(ctx: agents.JobContext):
                 text      TEXT,
                 interrupted INTEGER,
                 created_at  REAL,
-                room        TEXT
+                room        TEXT,
+                metrics     TEXT
             )
         """)
-        #migrate tables created before the room name was stored (the browser UI looks sessions up by room)
+        #migrate tables created before the room name / latency metrics were stored
         columns = {name for (_, name, *_) in con.execute("PRAGMA table_info(transcripts)")}
-        if "room" not in columns:
-            con.execute("ALTER TABLE transcripts ADD COLUMN room TEXT")
+        for column in ("room", "metrics"):
+            if column not in columns:
+                con.execute(f"ALTER TABLE transcripts ADD COLUMN {column} TEXT")
         session_id = ctx.job.id
         for msg in session.history.messages():
             if msg.role not in ("user", "assistant"):
                 continue
             con.execute(
-                "INSERT INTO transcripts (session, role, text, interrupted, created_at, room) VALUES (?, ?, ?, ?, ?, ?)",
-                (session_id, msg.role, msg.text_content, int(msg.interrupted), msg.created_at, ctx.room.name),
+                "INSERT INTO transcripts (session, role, text, interrupted, created_at, room, metrics) VALUES (?, ?, ?, ?, ?, ?, ?)",
+                (session_id, msg.role, msg.text_content, int(msg.interrupted), msg.created_at, ctx.room.name,
+                 json.dumps(msg.metrics) if msg.metrics else None),
             )
         con.commit()
         con.close()
 
         #analyze the session and rebuild the learner profile in a detached process, so it
         #outlives the agent and the next session starts with an up-to-date profile
-        here = os.path.dirname(os.path.abspath(__file__))
-        with open(os.path.join(here, "grammar_police.log"), "a") as log:
+        with open(os.path.join(HERE, "grammar_police.log"), "a") as log:
             subprocess.Popen(
                 [sys.executable, "grammar_police.py"],
-                cwd=here, stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
+                cwd=HERE, stdout=log, stderr=subprocess.STDOUT, start_new_session=True,
             )
 
     ctx.add_shutdown_callback(save_transcript)
@@ -134,7 +188,7 @@ async def entrypoint(ctx: agents.JobContext):
     await session.generate_reply(
         instructions="""短く挨拶して、日本語の会話練習を手伝えてうれしいと伝えてください。
         質問はしないでください。
-        例：「こんにちは！今日は一緒に日本語で話しましょう。」
+        例：「【うれしい】こんにちは！今日は一緒に日本語で話しましょう。」
         毎回、例と同じ言い方にしないでください。"""
     )
 
