@@ -693,10 +693,11 @@ function ended() {
 }
 
 // ---------- review ----------
-const POLL_MS = 3000, POLL_LIMIT_MS = 3 * 60 * 1000;
+const POLL_MS = 3000, POLL_LIMIT_MS = 3 * 60 * 1000, SAVING_LIMIT_MS = 20 * 1000;
 
 async function pollReview(name) {
   const startedAt = Date.now();
+  let savingSince = null;
   reviewEl.hidden = false;
   while (Date.now() - startedAt < POLL_LIMIT_MS) {
     let data;
@@ -709,6 +710,13 @@ async function pollReview(name) {
       renderReview(data);
       setPhase("idle");
       reviewEl.scrollIntoView({ behavior: "smooth", block: "start" });
+      return;
+    }
+    // the agent saves within seconds of disconnecting; still nothing after this means nothing was said
+    savingSince = data.status === "saving" ? (savingSince ?? Date.now()) : null;
+    if (savingSince && Date.now() - savingSince > SAVING_LIMIT_MS) {
+      reviewEl.innerHTML = `<p class="muted">Nothing was saved for this session (it ended before anything was said).</p>`;
+      setPhase("idle");
       return;
     }
     const msg = data.status === "saving" ? "Saving the conversation..."

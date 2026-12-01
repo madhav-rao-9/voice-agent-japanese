@@ -1,20 +1,17 @@
 from dotenv import load_dotenv
 from livekit import agents
-from livekit.agents import Agent, AgentSession, RunContext, tts
+from livekit.agents import Agent, AgentSession, tts
 from livekit.agents import llm
-from livekit.agents.llm import function_tool
 from livekit.plugins import anthropic, deepgram, silero
 from livekit.plugins.turn_detector.multilingual import MultilingualModel
-from datetime import datetime
 from voicevox_tts import VoicevoxTTS, JapaneseSentenceTokenizer
 from learner_profile import load_profile
 from emotion_tags import MoodFilter
 import os, asyncio, json, logging, sqlite3, subprocess, sys
 
-#load env
-load_dotenv(".env")
-logger = logging.getLogger("jp-agent")
 HERE = os.path.dirname(os.path.abspath(__file__))
+load_dotenv(os.path.join(HERE, ".env"))  # works from any folder
+logger = logging.getLogger("jp-agent")
 DB_PATH = os.path.join(HERE, "transcripts.db")  # same file as ui_server.py, whatever the cwd
 
 class Assistant(Agent):

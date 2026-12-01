@@ -26,8 +26,9 @@ A voice AI agent for improving Japanese conversational skill: talk freely, get g
 | `grammar_police.py` | Post-session grammar analysis; owns `grammar_feedback` / `grammar_sessions` schema and migrations; rebuilds the profile after analyzing |
 | `learner_profile.py` | Builds and loads the learner profile; owns the `learner_profile` schema and migrations |
 | `review.py` | CLI viewer for mistakes; `session_review()` returns one session as a dict (used by `ui_server.py`), `print_session()` renders it (also used by `grammar_police.py` for its log output) |
-| `bunpro_grammar_points.csv` | `level,number,grammar,meaning,url`; keys are `"{level}-{number}"` (e.g. `N5-13`). Gitignored (`*.csv`) |
+| `bunpro_grammar_points.csv` | `level,number,grammar,meaning,url`; keys are `"{level}-{number}"` (e.g. `N5-13`). Bunpro's content, so gitignored (`*.csv`) and never committed: on a new machine, export Bunpro's grammar list into this file next to the scripts. `load_grammar_points` raises a clear error when it's missing |
 | `ui_server.py` | Browser UI backend (stdlib `http.server`): serves `index.html`, the avatar files (`/avatar/*.js`, `/models/avatar.vrm`, `/avatar-test`), `GET /api/token` (LiveKit token + new `jp-…` room), `GET /api/review?room=` (`saving` → `analyzing` → `done` + `review.session_review` data + `card`), `GET /api/stats` (`stats.compute_stats`) |
+| `tests/test_pipeline.py` | pytest tests for `save_feedback` (untrusted model ids), the short-session skip, rollback on a failed save, `compute_stats` counts and `streaks`. Scratch SQLite DB and stubbed API/CSV, so no keys or CSV needed |
 | `stats.py` | Progress statistics: `compute_stats()` (heatmap, streaks, weekly volume/accuracy/mistake types, correct rate, weak spots, fixed points, JLPT levels, turn length, topics) and `session_card()` for the end-of-session card. `uv run python stats.py` prints the JSON |
 | `index.html` | Browser UI (Frutiger Aero theme: static marbled blue-green swirl background, glass pane, nav rail 練習/記録): one gel orb (`#btn`) is Start/Stop, shows the agent state by colour/motion and the mic level (`--level` on `#stage`); layout switches on `body[data-phase|data-state|data-view]`; live captions, end-of-session review with session card; Statistics view (`#stats`) with hand-written SVG charts. Plain JS, `livekit-client` UMD pinned on jsDelivr. Optional 3D avatar beside the captions (see Avatar) |
 | `avatar/` | The avatar, as plain ES modules: `AvatarController.js` (the only thing a page talks to), `vrmLoader.js`, `lipSync.js` |
@@ -48,7 +49,7 @@ Never commit it — it contains personal conversations (`*.db` is gitignored). S
 
 - **`transcripts`** — `id, session, role ('user'|'assistant'), text, interrupted, created_at, room, metrics`. `metrics` is the per-turn latency JSON from LiveKit (`ChatMessage.metrics`: `transcription_delay`, `end_of_turn_delay` on user rows; `llm_node_ttft`, `tts_node_ttfb`, `e2e_latency` on assistant rows; NULL on old rows). The agent also logs these as `latency …` lines. `room` is the LiveKit room name (added later, NULL on old rows); the browser UI uses it to find its session, since `session` is the job id. User text is raw STT output; consecutive user rows are often fragments of one utterance.
 - **`grammar_feedback`** — one row per issue, or one row per issue-free turn. `transcript_id` is the *last* fragment of the turn. `status` ∈ `correct | incorrect | unnatural | asr_unclear`; `type` ∈ `particle | wa_ga | conjugation | filler | word_choice | register | other` (NULL on issue-free rows); `span → correction`, `note` (English, <15 words), `bunpro_key`/`bunpro_url` (only if the key exists in the CSV), `text` (whole grouped turn), `corrected` (whole turn corrected, same register). Rows from before `text`/`corrected` existed have them NULL.
-- **`grammar_sessions`** — `session` (PK), `patterns` (JSON list of session-level habits), `analyzed_at`. A session in here is never re-analyzed; a failed analysis is not inserted, so it's retried next run. Sessions with fewer than `learner_profile.MIN_USER_LINES` (3) user lines are marked done with no patterns and no API call, so greeting-only sessions cost nothing and don't trigger a profile rebuild.
+- **`grammar_sessions`** — `session` (PK), `patterns` (JSON list of session-level habits), `analyzed_at`. A session in here is never re-analyzed; a failed analysis is not inserted, so it's retried next run. Sessions with fewer than `learner_profile.MIN_USER_LINES` (3) user lines are marked done with no patterns and no API call, so greeting-only sessions cost nothing and don't trigger a profile rebuild. The model's `turn_ids` are not trusted: ids that aren't this session's user lines are dropped (a turn left with none is skipped). If analysis or saving fails, the half-written rows are rolled back and the session stays unmarked, so it's retried next run.
 - **`learner_profile`** — append-only, latest row wins: `level`, `profile` (~120-word English summary), `facts`, `topics`, `recent_sessions` (JSON lists), `created_at`.
 
 ## Prompting notes
@@ -62,7 +63,7 @@ Never commit it — it contains personal conversations (`*.db` is gitignored). S
 
 ### Learner profile details
 
-- Input: recency-weighted weak spots from `grammar_feedback` (half-life 14 days, grouped by Bunpro key or issue type, top 8 with examples); correct/incorrect/unnatural ratios for the last 3 sessions vs earlier; recent session `patterns`; the full dialogue (both roles, last 150 lines each) of the last 2 sessions with ≥3 user lines (greeting-only sessions are skipped); the previous profile's `facts` and `topics`.
+- Input: recency-weighted weak spots from `grammar_feedback` (half-life 14 days, grouped by Bunpro key or issue type, top 8 with examples); correct/incorrect/unnatural ratios for the last 3 sessions with ≥3 user lines (the ones that get graded) vs earlier; recent session `patterns`; the full dialogue (both roles, last 150 lines each) of the last 2 sessions with ≥3 user lines (greeting-only sessions are skipped); the previous profile's `facts` and `topics`.
 - Output: `level`, `profile`, `facts` (≤15, carried forward and updated when contradicted, only what the learner actually said), `topics` (≤15, most recent first), `recent_sessions` (one 1–2 sentence summary per session, newest first, with follow-up hooks).
 - Level is inferred unless `JLPT_LEVEL` (e.g. `N4`) is set in `.env`.
 
@@ -84,11 +85,19 @@ Grammar feedback runs automatically after each session (see Data flow). To run i
 uv run python grammar_police.py
 ```
 
+Tests (no API keys or CSV needed):
+
+```bash
+uv run pytest
+```
+
 Review mistakes: each wrong sentence (✗ incorrect, △ unnatural), its corrected version (✓), the fixes, the Bunpro grammar points, and session patterns. `-n 3` shows the last 3 analyzed sessions:
 
 ```bash
 uv run python review.py
 ```
+
+All paths (`transcripts.db`, the CSV, `.env`) are resolved relative to the scripts, so they can be started from any folder.
 
 Testing changes to analysis/profile code: copy `transcripts.db` to a scratch path and point `grammar_police.DB_PATH` / `load_profile(db_path)` at the copy, rather than writing to the real database.
 

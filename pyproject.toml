@@ -2,10 +2,9 @@
 name = "livekit-voice-agent"
 version = "0.1.0"
 description = "Voice AI agent built with LiveKit Agents framework"
-readme = "README.md"
 requires-python = ">=3.10"
 dependencies = [
-    "livekit-agents[mcp]>=1.8.6",
+    "livekit-agents>=1.8.6",
     "livekit-plugins-anthropic>=1.8.6",
     "livekit-plugins-deepgram>=1.8.6",
     "livekit-plugins-silero>=1.8.6",
@@ -23,10 +22,6 @@ dev = [
     "ruff>=0.1.0",
 ]
 
-[tool.black]
-line-length = 100
-target-version = ["py310", "py311"]
-
 [tool.ruff]
 line-length = 100
 select = ["E", "F", "I", "N", "W"]
@@ -36,9 +31,3 @@ ignore = ["E501"]
 asyncio_mode = "auto"
 testpaths = ["tests"]
 python_files = ["test_*.py", "*_test.py"]
-
-[tool.mypy]
-python_version = "3.10"
-warn_return_any = true
-warn_unused_configs = true
-ignore_missing_imports = true

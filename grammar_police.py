@@ -3,11 +3,12 @@ import anthropic
 import csv, fcntl, json, os, sqlite3, time
 import learner_profile, review
 
-#load env
-load_dotenv(".env")
+#paths are relative to this file, so the scripts work from any folder
+HERE = os.path.dirname(os.path.abspath(__file__))
+load_dotenv(os.path.join(HERE, ".env"))
 
-DB_PATH = "transcripts.db"
-CSV_PATH = "bunpro_grammar_points.csv"
+DB_PATH = os.path.join(HERE, "transcripts.db")
+CSV_PATH = os.path.join(HERE, "bunpro_grammar_points.csv")
 MODEL = "claude-sonnet-5-5"
 
 ISSUE_TYPES = ["particle", "wa_ga", "conjugation", "filler", "word_choice", "register", "other"]
@@ -78,6 +79,12 @@ Grammar points (key|grammar|meaning):
 
 def load_grammar_points():
     """Return {key: (grammar, meaning, url)} keyed by "level-number"."""
+    if not os.path.exists(CSV_PATH):
+        #Bunpro's content, kept out of git (see CLAUDE.md)
+        raise FileNotFoundError(
+            f"{CSV_PATH} is missing: export Bunpro's grammar list as CSV with columns "
+            "level,number,grammar,meaning,url and put it next to the scripts"
+        )
     points = {}
     with open(CSV_PATH, newline="", encoding="utf-8") as f:
         for row in csv.reader(f):
@@ -149,8 +156,14 @@ def analyze_session(client, system, rows):
 def save_feedback(con, session, result, points):
     """Store one row per issue (or per issue-free turn) and mark the session analyzed, atomically."""
     now = time.time()
+    #the model's ids are not trusted: keep only this session's user lines
+    user_ids = {i for (i,) in con.execute(
+        "SELECT id FROM transcripts WHERE session = ? AND role = 'user'", (session,))}
     for turn in result["turns"]:
-        transcript_id = max(turn["turn_ids"])  # last fragment of the turn
+        ids = [i for i in turn["turn_ids"] if i in user_ids]
+        if not ids:
+            continue
+        transcript_id = max(ids)  # last fragment of the turn
         issues = turn["issues"] if turn["status"] != "asr_unclear" else []
         if not issues:
             con.execute(
@@ -213,11 +226,12 @@ def main():
             continue
         try:
             result = analyze_session(client, system, rows)
+            save_feedback(con, session, result, points)
         except Exception as e:
-            #leave the session unmarked so the next run retries it
+            #drop any half-written rows and leave the session unmarked so the next run retries it
+            con.rollback()
             print(f"\n=== Session {session} === failed, will retry next run: {e}")
             continue
-        save_feedback(con, session, result, points)
         review.print_session(con, session, points)
         analyzed = True
 

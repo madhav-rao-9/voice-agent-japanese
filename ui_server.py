@@ -11,7 +11,7 @@ from livekit import api
 import json, os, secrets, shutil, sqlite3, time, warnings
 import grammar_police, review, stats
 
-load_dotenv(".env")
+load_dotenv(os.path.join(os.path.dirname(os.path.abspath(__file__)), ".env"))  # works from any folder
 warnings.filterwarnings("ignore", message=".*HMAC key.*")  # the dev secret "secret" is short; fine locally
 
 HERE = os.path.dirname(os.path.abspath(__file__))
@@ -37,7 +37,7 @@ def make_token():
 
 
 def all_stats():
-    con = sqlite3.connect(os.path.join(HERE, grammar_police.DB_PATH))
+    con = sqlite3.connect(grammar_police.DB_PATH)
     try:
         grammar_police.init_db(con)
         return stats.compute_stats(con, POINTS)
@@ -47,7 +47,7 @@ def all_stats():
 
 def room_review(room):
     """saving → the agent hasn't written the transcript yet; analyzing → grammar_police.py hasn't finished it."""
-    con = sqlite3.connect(os.path.join(HERE, grammar_police.DB_PATH))
+    con = sqlite3.connect(grammar_police.DB_PATH)
     try:
         columns = {name for (_, name, *_) in con.execute("PRAGMA table_info(transcripts)")}
         if "room" not in columns:
