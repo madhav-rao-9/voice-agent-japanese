@@ -9,10 +9,10 @@ A voice AI agent for improving Japanese conversational skill: talk freely, get g
 - **Runtime:** Python 3.10+, managed with `uv`
 - **Voice pipeline:** LiveKit Agents framework (`livekit-agents`)
 - **STT:** Deepgram `nova-3` (cloud, `language="ja"`) via `livekit-plugins-deepgram`
-- **LLM (conversation):** Claude Sonnet 5.5 (`claude-sonnet-5-5`) via `livekit-plugins-anthropic`, key from `CLAUDE_API_KEY` (the plugin defaults to `ANTHROPIC_API_KEY`, so it is passed explicitly)
+- **LLM (conversation):** Claude Sonnet 5.5 (`claude-sonnet-5-5`) via `livekit-plugins-anthropic`, key from `CLAUDE_API_KEY` (the plugin defaults to `ANTHROPIC_API_KEY`, so it is passed explicitly). `VoiceClaude` sends `output_config.effort = "low"`: by default Sonnet 5.5 thinks before every reply (first token ≈2.7–3.9s on a 30-turn conversation); low effort skips that (≈0.5–0.8s) with similar replies. `thinking: between_tools` was as fast but dropped the avatar's mood marker. Prompt caching is on (`caching="ephemeral"`)
 - **TTS:** AivisSpeech (local, VOICEVOX-compatible HTTP API at `http://127.0.0.1:10101`, speaker コハク/ノーマル `1878365376`) — custom `VoicevoxTTS` plugin in `voicevox_tts.py` (also works with VoiceVox on port 50021). Wrapped in `tts.StreamAdapter` with `JapaneseSentenceTokenizer` so replies are synthesized clause by clause (first audio ≈0.6–1s per chunk locally); HTTP errors/timeouts are raised as LiveKit `APIError`s so the framework retries them
 - **VAD:** Silero
-- **Turn detection:** LiveKit `MultilingualModel` (supports Japanese) — reads the transcript to tell a mid-sentence pause from a finished turn; endpointing waits 0.5–5.0s
+- **Turn detection:** LiveKit `MultilingualModel` (supports Japanese) — reads the transcript to tell a mid-sentence pause from a finished turn; endpointing waits 0.5–5.0s. Interruptions use VAD (`interruption.mode = "vad"`): LiveKit's adaptive interruption needs LiveKit Cloud and otherwise fails with a 401, retrying for ~4s each session
 - **Grammar feedback:** `grammar_police.py` — Claude Sonnet 5.5 (`claude-sonnet-5-5`) reviews user turns in `transcripts.db`, maps mistakes to `bunpro_grammar_points.csv`, writes to the `grammar_feedback` table (including the turn's text and a full corrected sentence); one API call per session, tracked (with session-level patterns) in `grammar_sessions`
 - **Learner profile:** `learner_profile.py` — one Sonnet call per rebuild (details below); injected into the agent's instructions under 「# ユーザーについて」 at session start
 

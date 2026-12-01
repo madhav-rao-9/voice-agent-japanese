@@ -14,6 +14,14 @@ load_dotenv(os.path.join(HERE, ".env"))  # works from any folder
 logger = logging.getLogger("jp-agent")
 DB_PATH = os.path.join(HERE, "transcripts.db")  # same file as ui_server.py, whatever the cwd
 
+class VoiceClaude(anthropic.LLM):
+    """Sonnet 5.5 thinks before every reply by default (~2.5s before the first word);
+    low effort skips that for chat replies (~0.5s), with the same reply quality in tests."""
+
+    def chat(self, **kwargs):
+        return super().chat(**kwargs, extra_kwargs={"output_config": {"effort": "low"}})
+
+
 class Assistant(Agent):
     """Basic voice agent"""
 
@@ -108,9 +116,10 @@ async def entrypoint(ctx: agents.JobContext):
     #Configure the voice pipeline
     session = AgentSession(
         stt=deepgram.STT(model="nova-3", language="ja"),
-        llm=anthropic.LLM(
+        llm=VoiceClaude(
             model="claude-sonnet-5-5",
             api_key=os.getenv("CLAUDE_API_KEY"),  # plugin defaults to ANTHROPIC_API_KEY
+            caching="ephemeral",  # system prompt + history are re-sent every turn
         ),
         tts=tts.StreamAdapter(  #text to speech, synthesized chunk by chunk in order
             tts=VoicevoxTTS(speaker=1878365376, base_url="http://127.0.0.1:10101"),  # AivisSpeech コハク/ノーマル
@@ -122,6 +131,8 @@ async def entrypoint(ctx: agents.JobContext):
             "turn_detection": MultilingualModel(),
             #learners pause to think; when the model says the sentence isn't done, wait up to 5s
             "endpointing": {"min_delay": 0.5, "max_delay": 5.0},
+            #"adaptive" needs LiveKit Cloud; locally it fails with a 401 and only falls back after ~4s
+            "interruption": {"mode": "vad"},
         },
     )
     
