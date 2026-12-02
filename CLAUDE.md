@@ -8,11 +8,10 @@ A voice AI agent for improving Japanese conversational skill: talk freely, get g
 
 - **Runtime:** Python 3.10+, managed with `uv`
 - **Voice pipeline:** LiveKit Agents framework (`livekit-agents`)
-- **STT:** Deepgram `nova-3` (cloud, `language="ja"`) via `livekit-plugins-deepgram`
+- **STT + turn-taking:** Deepgram Flux (`deepgram.STTv2`, model `flux-general-multi`, `language_hint=["ja"]`) via `livekit-plugins-deepgram`. Flux transcribes and decides when the user's turn is over (`turn_detection="stt"`, `endpointing.min_delay=0` so LiveKit adds no wait of its own; Flux's own silence fallback is 3 s). `eot_threshold=0.85` (default 0.7 ended turns at learners' thinking pauses) and `eager_eot_threshold=0.5` (starts the reply on Flux's "probably done" signal via LiveKit preemptive generation, discarded if the user keeps talking; 0.3 started too many). First Flux session at 0.7/0.3: replies 0.79–2.38 s, ≈1.5 s median. Replaced nova-3 + Silero VAD + `MultilingualModel` + a 0.5–5 s endpointing wait, which caused most of the 4–5 s replies
 - **LLM (conversation):** Claude Sonnet 5.5 (`claude-sonnet-5-5`) via `livekit-plugins-anthropic`, key from `CLAUDE_API_KEY` (the plugin defaults to `ANTHROPIC_API_KEY`, so it is passed explicitly). `VoiceClaude` sends `output_config.effort = "low"`: by default Sonnet 5.5 thinks before every reply (first token ≈2.7–3.9s on a 30-turn conversation); low effort skips that (≈0.5–0.8s) with similar replies. `thinking: between_tools` was as fast but dropped the avatar's mood marker. Prompt caching is on (`caching="ephemeral"`)
 - **TTS:** ElevenLabs (cloud) via `livekit-plugins-elevenlabs`, model `eleven_v4_turbo` (picked by ear over `eleven_flash_v2_5`, `eleven_multilingual_v2`, `eleven_v3`, `eleven_v3_conversational`; first audio ≈0.4s; goes through ElevenLabs' text-to-dialogue API), `language="ja"`, `encoding="mp3_44100_128"` (the highest-quality format on the Starter plan, and the one the ElevenLabs site plays; the default `mp3_22050_32` sounds crunchy; `pcm_44100` needs Pro), key from `ELEVEN_API_KEY`, voice from `ELEVEN_VOICE_ID` (plugin default voice if unset). Streams over a websocket; `JapaneseSentenceTokenizer` is passed as `word_tokenizer` because the default (blingfire) splits on spaces/Western punctuation. The old local AivisSpeech plugin (`voicevox_tts.py`, `VoicevoxTTS`) is no longer used by the agent; `avatar_test.html` still uses AivisSpeech for its lip-sync check
-- **VAD:** Silero
-- **Turn detection:** LiveKit `MultilingualModel` (supports Japanese) — reads the transcript to tell a mid-sentence pause from a finished turn; endpointing waits 0.5–5.0s. Interruptions use VAD (`interruption.mode = "vad"`): LiveKit's adaptive interruption needs LiveKit Cloud and otherwise fails with a 401, retrying for ~4s each session
+- **No VAD:** `vad=None` is passed explicitly (omitting it makes LiveKit load Silero). Barge-in comes from Flux's interim transcripts, and LiveKit's adaptive interruption (LiveKit Cloud only, 401 locally) is never selected without a VAD
 - **Grammar feedback:** `grammar_police.py` — Claude Sonnet 5.5 (`claude-sonnet-5-5`) reviews user turns in `transcripts.db`, maps mistakes to `bunpro_grammar_points.csv`, writes to the `grammar_feedback` table (including the turn's text and a full corrected sentence); one API call per session, tracked (with session-level patterns) in `grammar_sessions`
 - **Learner profile:** `learner_profile.py` — one Sonnet call per rebuild (details below); injected into the agent's instructions under 「# ユーザーについて」 at session start
 
@@ -73,11 +72,7 @@ Never commit it — it contains personal conversations (`*.db` is gitignored). S
 uv run python livekit_agent_conversation.py console
 ```
 
-Requires `ELEVEN_API_KEY` in `.env`. On a fresh machine, download the turn-detector/VAD model files once first:
-
-```bash
-uv run python livekit_agent_conversation.py download-files
-```
+Requires `ELEVEN_API_KEY` and `DEEPGRAM_API_KEY` in `.env`. No local model files are needed.
 
 Grammar feedback runs automatically after each session (see Data flow). To run it by hand (or rebuild only the profile with `uv run python learner_profile.py`):
 
