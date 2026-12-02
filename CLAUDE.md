@@ -28,6 +28,8 @@ A voice AI agent for improving Japanese conversational skill: talk freely, get g
 | `bunpro_grammar_points.csv` | `level,number,grammar,meaning,url`; keys are `"{level}-{number}"` (e.g. `N5-13`). Bunpro's content, so gitignored (`*.csv`) and never committed: on a new machine, export Bunpro's grammar list into this file next to the scripts. `load_grammar_points` raises a clear error when it's missing |
 | `ui_server.py` | Browser UI backend (stdlib `http.server`): serves `index.html`, the avatar files (`/avatar/*.js`, `/models/avatar.vrm`, `/avatar-test`), `GET /api/token` (LiveKit token + new `jp-…` room), `GET /api/review?room=` (`saving` → `analyzing` → `done` + `review.session_review` data + `card`), `GET /api/stats` (`stats.compute_stats`) |
 | `tests/test_pipeline.py` | pytest tests for `save_feedback` (untrusted model ids), the short-session skip, rollback on a failed save, `compute_stats` counts and `streaks`. Scratch SQLite DB and stubbed API/CSV, so no keys or CSV needed |
+| `evals/tts_latency.py` | TTS latency eval: the same 10 Japanese replies, streamed in at a simulated Claude speed (40 chars/s), through each TTS setup via `tts.stream()`. Measures first audio, playback stalls and finish time per config (AivisSpeech chunking strategies via `ScheduledChunker`/`plan_chunks`, and ElevenLabs as the agent uses it). Results in `evals/results/` (gitignored) |
+| `tests/test_tts_eval.py` | pytest tests for the eval's chunking (`plan_chunks`, `ScheduledChunker`) and stall maths |
 | `stats.py` | Progress statistics: `compute_stats()` (heatmap, streaks, weekly volume/accuracy/mistake types, correct rate, weak spots, fixed points, JLPT levels, turn length, topics) and `session_card()` for the end-of-session card. `uv run python stats.py` prints the JSON |
 | `index.html` | Browser UI (Frutiger Aero theme: static marbled blue-green swirl background, glass pane, nav rail 練習/記録): one gel orb (`#btn`) is Start/Stop, shows the agent state by colour/motion and the mic level (`--level` on `#stage`); layout switches on `body[data-phase|data-state|data-view]`; live captions, end-of-session review with session card; Statistics view (`#stats`) with hand-written SVG charts. Plain JS, `livekit-client` UMD pinned on jsDelivr. Optional 3D avatar beside the captions (see Avatar) |
 | `avatar/` | The avatar, as plain ES modules: `AvatarController.js` (the only thing a page talks to), `vrmLoader.js`, `lipSync.js` |
@@ -79,6 +81,25 @@ Grammar feedback runs automatically after each session (see Data flow). To run i
 ```bash
 uv run python grammar_police.py
 ```
+
+TTS latency eval (AivisSpeech must be running for `aivis-*` configs; `ELEVEN_API_KEY` for `eleven-*`; a full run uses ~3,500 ElevenLabs characters):
+
+```bash
+uv run python evals/tts_latency.py                 # all configs, 3 repeats
+uv run python evals/tts_latency.py --only aivis-tiny-first,eleven-v4-turbo --repeats 1 --save-wav
+```
+
+Results on this Mac (2026-12-02, 30 replies per config, 40 chars/s; first audio is measured from the first text pushed, so it includes waiting for the first chunk's text):
+
+| Config | First audio p50 / p95 | Stalls per reply (mean) | Done p50 |
+|---|---|---|---|
+| `aivis-current` (split on 。、！？, the old agent setup) | 0.89 / 2.47 s | 0.06 s | 3.10 s |
+| `aivis-tiny-first` (first chunk = first clause or 6 chars, then per clause) | **0.51 / 0.60 s** | 0.15 s | 2.99 s |
+| `aivis-tiny-grow` (tiny first, then ≥20, ≥40 chars) | 0.54 / 0.68 s | 0.74 s (gaps: a 20-char chunk renders slower than the tiny one plays) | 3.22 s |
+| `aivis-whole` (one request) | 3.83 / 4.58 s | 0 | 3.83 s |
+| `eleven-v4-turbo` (current agent) | 0.44 / 0.98 s | 0 | 2.06 s |
+
+A tiny first chunk brings AivisSpeech's first audio to within ~0.07 s of ElevenLabs (and a lower p95). The old chunking's p95 came from replies whose first clause was long.
 
 Tests (no API keys or CSV needed):
 
