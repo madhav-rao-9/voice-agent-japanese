@@ -1,11 +1,12 @@
-"""Tests for the TTS latency eval's chunking and stall maths. No AivisSpeech or API key needed.
+"""Tests for the AivisSpeech chunking (voicevox_tts.py) and the TTS eval's stall maths. No AivisSpeech or API key needed.
 
     uv run pytest
 """
 import os, sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
-from evals.tts_latency import plan_chunks, stalls, ScheduledChunker  # noqa: E402
+from evals.tts_latency import stalls  # noqa: E402
+from voicevox_tts import plan_chunks, ScheduledChunker, tiny_first_tokenizer  # noqa: E402
 
 TEXT = "へえ、それは面白いですね！昨日は駅前の新しい喫茶店に行ったんですか。どんな雰囲気でしたか。"
 
@@ -27,7 +28,7 @@ async def test_no_text_lost_or_reordered():
 
 
 async def test_tiny_first_chunk():
-    assert (await stream_chunks(ScheduledChunker([1], hard_first=6), TEXT))[0] == "へえ、"
+    assert await stream_chunks(tiny_first_tokenizer(), TEXT) == ["へえ、", "それは面白いですね！", "昨日は駅前の新しい喫茶店に行ったんですか。", "どんな雰囲気でしたか。"]
     # no clause ends within 6 characters: cut there anyway
     assert (await stream_chunks(ScheduledChunker([1], hard_first=6), "昨日は駅前の新しい喫茶店に行きました。"))[0] == "昨日は駅前の"
 

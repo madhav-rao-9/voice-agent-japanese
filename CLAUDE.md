@@ -10,7 +10,7 @@ A voice AI agent for improving Japanese conversational skill: talk freely, get g
 - **Voice pipeline:** LiveKit Agents framework (`livekit-agents`)
 - **STT + turn-taking:** Deepgram Flux (`deepgram.STTv2`, model `flux-general-multi`, `language_hint=["ja"]`) via `livekit-plugins-deepgram`. Flux transcribes and decides when the user's turn is over (`turn_detection="stt"`, `endpointing.min_delay=0` so LiveKit adds no wait of its own; Flux's own silence fallback is 3 s). `eot_threshold=0.85` (default 0.7 ended turns at learners' thinking pauses) and `eager_eot_threshold=0.5` (starts the reply on Flux's "probably done" signal via LiveKit preemptive generation, discarded if the user keeps talking; 0.3 started too many). First Flux session at 0.7/0.3: replies 0.79–2.38 s, ≈1.5 s median. Replaced nova-3 + Silero VAD + `MultilingualModel` + a 0.5–5 s endpointing wait, which caused most of the 4–5 s replies
 - **LLM (conversation):** Claude Sonnet 5.5 (`claude-sonnet-5-5`) via `livekit-plugins-anthropic`, key from `CLAUDE_API_KEY` (the plugin defaults to `ANTHROPIC_API_KEY`, so it is passed explicitly). `VoiceClaude` sends `output_config.effort = "low"`: by default Sonnet 5.5 thinks before every reply (first token ≈2.7–3.9s on a 30-turn conversation); low effort skips that (≈0.5–0.8s) with similar replies. `thinking: between_tools` was as fast but dropped the avatar's mood marker. Prompt caching is on (`caching="ephemeral"`)
-- **TTS:** ElevenLabs (cloud) via `livekit-plugins-elevenlabs`, model `eleven_v4_turbo` (picked by ear over `eleven_flash_v2_5`, `eleven_multilingual_v2`, `eleven_v3`, `eleven_v3_conversational`; first audio ≈0.4s; goes through ElevenLabs' text-to-dialogue API), `language="ja"`, `encoding="mp3_44100_128"` (the highest-quality format on the Starter plan, and the one the ElevenLabs site plays; the default `mp3_22050_32` sounds crunchy; `pcm_44100` needs Pro), key from `ELEVEN_API_KEY`, voice from `ELEVEN_VOICE_ID` (plugin default voice if unset). Streams over a websocket; `JapaneseSentenceTokenizer` is passed as `word_tokenizer` because the default (blingfire) splits on spaces/Western punctuation. The old local AivisSpeech plugin (`voicevox_tts.py`, `VoicevoxTTS`) is no longer used by the agent; `avatar_test.html` still uses AivisSpeech for its lip-sync check
+- **TTS:** chosen by `TTS_ENGINE` in `.env` (`make_tts()` in `livekit_agent_conversation.py`): `elevenlabs` (default, for deployment) or `aivis` (local AivisSpeech at `AIVIS_URL`, default `http://127.0.0.1:10101`, speaker コハク/ノーマル `1878365376`; must be running). AivisSpeech can't stream, so it is wrapped in `tts.StreamAdapter` with `tiny_first_tokenizer()` from `voicevox_tts.py`: the first chunk is the first clause or 6 characters, whichever comes first, then one clause per chunk (first audio 0.51 s p50 vs 0.89 s with the old split, see the TTS latency eval). ElevenLabs via `livekit-plugins-elevenlabs`, model `eleven_v4_turbo` (picked by ear over `eleven_flash_v2_5`, `eleven_multilingual_v2`, `eleven_v3`, `eleven_v3_conversational`; first audio ≈0.4s; goes through ElevenLabs' text-to-dialogue API), `language="ja"`, `encoding="mp3_44100_128"` (the highest-quality format on the Starter plan, and the one the ElevenLabs site plays; the default `mp3_22050_32` sounds crunchy; `pcm_44100` needs Pro), key from `ELEVEN_API_KEY`, voice from `ELEVEN_VOICE_ID` (plugin default voice if unset). Streams over a websocket; `JapaneseSentenceTokenizer` is passed as `word_tokenizer` because the default (blingfire) splits on spaces/Western punctuation. `avatar_test.html` uses AivisSpeech for its lip-sync check either way
 - **No VAD:** `vad=None` is passed explicitly (omitting it makes LiveKit load Silero). Barge-in comes from Flux's interim transcripts, and LiveKit's adaptive interruption (LiveKit Cloud only, 401 locally) is never selected without a VAD
 - **Grammar feedback:** `grammar_police.py` — Claude Sonnet 5.5 (`claude-sonnet-5-5`) reviews user turns in `transcripts.db`, maps mistakes to `bunpro_grammar_points.csv`, writes to the `grammar_feedback` table (including the turn's text and a full corrected sentence); one API call per session, tracked (with session-level patterns) in `grammar_sessions`
 - **Learner profile:** `learner_profile.py` — one Sonnet call per rebuild (details below); injected into the agent's instructions under 「# ユーザーについて」 at session start
@@ -21,17 +21,17 @@ A voice AI agent for improving Japanese conversational skill: talk freely, get g
 |---|---|
 | `livekit_agent_conversation.py` | The agent: `Assistant` (system prompt + injected profile; `llm_node` strips the mood marker and publishes it as `avatar.emotion`), `entrypoint` (pipeline config, greeting), shutdown callback that saves the transcript and starts `grammar_police.py` |
 | `emotion_tags.py` | `MoodFilter`: removes the leading mood marker (【うれしい】 …) from a streamed reply and maps it to a VRM expression. `uv run python emotion_tags.py` runs its self-check |
-| `voicevox_tts.py` | `JapaneseSentenceTokenizer` (splits on 。、！？, used for ElevenLabs) and the unused AivisSpeech `VoicevoxTTS` plugin |
+| `voicevox_tts.py` | AivisSpeech `VoicevoxTTS` plugin (`/audio_query` → `/synthesis`, HTTP errors raised as LiveKit `APIError`s so they are retried); `JapaneseSentenceTokenizer` (splits on 。、！？, used for ElevenLabs); `plan_chunks` / `ScheduledChunker` (chunk-size schedules) and `tiny_first_tokenizer()` (used for AivisSpeech) |
 | `grammar_police.py` | Post-session grammar analysis; owns `grammar_feedback` / `grammar_sessions` schema and migrations; rebuilds the profile after analyzing |
 | `learner_profile.py` | Builds and loads the learner profile; owns the `learner_profile` schema and migrations |
 | `review.py` | CLI viewer for mistakes; `session_review()` returns one session as a dict (used by `ui_server.py`), `print_session()` renders it (also used by `grammar_police.py` for its log output) |
 | `bunpro_grammar_points.csv` | `level,number,grammar,meaning,url`; keys are `"{level}-{number}"` (e.g. `N5-13`). Bunpro's content, so gitignored (`*.csv`) and never committed: on a new machine, export Bunpro's grammar list into this file next to the scripts. `load_grammar_points` raises a clear error when it's missing |
 | `ui_server.py` | Browser UI backend (stdlib `http.server`): serves `index.html`, the avatar files (`/avatar/*.js`, `/models/avatar.vrm`, `/avatar-test`), `GET /api/token` (LiveKit token + new `jp-…` room), `GET /api/review?room=` (`saving` → `analyzing` → `done` + `review.session_review` data + `card`), `GET /api/stats` (`stats.compute_stats`) |
 | `tests/test_pipeline.py` | pytest tests for `save_feedback` (untrusted model ids), the short-session skip, rollback on a failed save, `compute_stats` counts and `streaks`. Scratch SQLite DB and stubbed API/CSV, so no keys or CSV needed |
-| `evals/tts_latency.py` | TTS latency eval: the same 10 Japanese replies, streamed in at a simulated Claude speed (40 chars/s), through each TTS setup via `tts.stream()`. Measures first audio, playback stalls and finish time per config (AivisSpeech chunking strategies via `ScheduledChunker`/`plan_chunks`, and ElevenLabs as the agent uses it). Results in `evals/results/` (gitignored) |
-| `tests/test_tts_eval.py` | pytest tests for the eval's chunking (`plan_chunks`, `ScheduledChunker`) and stall maths |
-| `stats.py` | Progress statistics: `compute_stats()` (heatmap, streaks, weekly volume/accuracy/mistake types, correct rate, weak spots, fixed points, JLPT levels, turn length, topics) and `session_card()` for the end-of-session card. `uv run python stats.py` prints the JSON |
-| `index.html` | Browser UI (Frutiger Aero theme: static marbled blue-green swirl background, glass pane, nav rail 練習/記録): one gel orb (`#btn`) is Start/Stop, shows the agent state by colour/motion and the mic level (`--level` on `#stage`); layout switches on `body[data-phase|data-state|data-view]`; live captions, end-of-session review with session card; Statistics view (`#stats`) with hand-written SVG charts. Plain JS, `livekit-client` UMD pinned on jsDelivr. Optional 3D avatar beside the captions (see Avatar) |
+| `evals/tts_latency.py` | TTS latency eval: the same 10 Japanese replies, streamed in at a simulated Claude speed (40 chars/s), through each TTS setup via `tts.stream()`. Measures first audio, playback stalls and finish time per config (AivisSpeech chunking strategies via `ScheduledChunker` from `voicevox_tts.py`, and ElevenLabs as the agent uses it). Results in `evals/results/` (gitignored) |
+| `tests/test_tts_eval.py` | pytest tests for the AivisSpeech chunking (`plan_chunks`, `ScheduledChunker`, `tiny_first_tokenizer`) and the eval's stall maths |
+| `stats.py` | Progress statistics: `compute_stats()` (heatmap, streaks, weekly volume/accuracy/mistake types, correct rate, weak spots, fixed points, turn length, topics) and `session_card()` for the end-of-session card. `uv run python stats.py` prints the JSON |
+| `index.html` | Browser UI (Frutiger Aero theme: static marbled blue-green swirl background, glass pane, nav rail 練習/記録): one gel orb (`#btn`) is Start/Stop, shows the agent state by colour/motion and the mic level (`--level` on `#stage`); layout switches on `body[data-phase|data-state|data-view]`; live captions, end-of-session review with session card; Statistics view (`#stats`) with hand-written SVG charts. Plain JS, `livekit-client` UMD pinned on jsDelivr. 3D avatar beside the captions (see Avatar) |
 | `avatar/` | The avatar, as plain ES modules: `AvatarController.js` (the only thing a page talks to), `vrmLoader.js`, `lipSync.js` |
 | `avatar_test.html` | The model on its own at `/avatar-test`: buttons for every emotion and agent state, mouth sliders, and a line spoken through AivisSpeech to check lip-sync |
 | `models/` | The `.vrm` model (gitignored, `*.vrm`) |
@@ -74,7 +74,7 @@ Never commit it — it contains personal conversations (`*.db` is gitignored). S
 uv run python livekit_agent_conversation.py console
 ```
 
-Requires `ELEVEN_API_KEY` and `DEEPGRAM_API_KEY` in `.env`. No local model files are needed.
+Requires `DEEPGRAM_API_KEY`, plus `ELEVEN_API_KEY` (default `TTS_ENGINE=elevenlabs`) or a running AivisSpeech (`TTS_ENGINE=aivis`). No local model files are needed.
 
 Grammar feedback runs automatically after each session (see Data flow). To run it by hand (or rebuild only the profile with `uv run python learner_profile.py`):
 
@@ -146,7 +146,7 @@ A VRM model (VRoid Studio export, VRM 0.x or 1.0) stands beside the captions and
 - **Cues:** `setState()` forwards `lk.agent.state`; the agent's audio track goes to `followAudio` (an analyser that is not connected to the speakers, so playback is untouched; RMS drives the `aa` mouth shape); the agent participant attribute `avatar.emotion` is shown while that reply is spoken and eases back to neutral 4 s later. The attribute only changes when the mood does, so the page re-applies the stored value on every `speaking`.
 - **Motion is procedural** (no animation files): arms lowered from the T-pose, breathing, blinking, eyes on the viewer, a lean while listening, head up and away while thinking.
 - **Strengths:** VRoid expressions at full weight are stage faces (happy closes the eyes). `EMOTION_STRENGTH` in `index.html` tones them down; this model's expressions add up rather than override, so the controller also damps blink and mouth under `happy`.
-- **Cost:** drawn at most 30 times a second, DPR ≤ 1.5, not at all on the Statistics view or when switched off with the rail toggle (キャラ, remembered in `localStorage`). three.js and the model are only downloaded when the avatar is on.
+- **Cost:** drawn at most 30 times a second, DPR ≤ 1.5, not at all on the Statistics view. It is always part of the practice view (no on/off switch); `/avatar-test` is the place to try it on its own.
 - **Fallback:** if WebGL, the CDN or the model is missing, the page logs a warning and is the orb-only page.
 - **Changing the model:** put the `.vrm` in `models/` and set `AVATAR_VRM` in `.env`; check it on `/avatar-test` first.
 
@@ -158,7 +158,7 @@ A VRM model (VRoid Studio export, VRM 0.x or 1.0) stands beside the captions and
 | Token server | issues tokens to anyone | must authenticate the user first; the user ID goes into the token identity |
 | LiveKit server | `livekit-server --dev` | LiveKit Cloud (simplest) or self-hosted (needs TLS + TURN) |
 | Agent | `dev` on the Mac | same code in `start` mode on LiveKit Cloud agent hosting or a container host |
-| TTS | ElevenLabs | ElevenLabs (no change) |
+| TTS | `TTS_ENGINE=aivis` (local AivisSpeech) or `elevenlabs` | `elevenlabs` (AivisSpeech would need a GPU host) |
 | DB | SQLite, single user | Postgres; add `user_id` to `transcripts`, `grammar_feedback`, `grammar_sessions`, `learner_profile`; `load_profile` must load by user instead of "latest row" |
 | Grammar analysis | detached subprocess | background job/queue |
 
@@ -170,8 +170,7 @@ Also needed before sharing a public link: HTTPS everywhere (mic access requires 
 - Heatmap shades days by user lines (quantiles of active days); streaks stay alive until a full day is missed.
 - Graded turns = distinct `grammar_feedback` turns excluding `asr_unclear` (same rule as `gather_stats`); weak spots reuse `recency_weight` and its key-or-type grouping.
 - "Fixed" = Bunpro keys missed ≥2 times with no miss in the last 3 blocks that had ≥5 graded turns.
-- Bunpro keys are only stored on mistakes, so the JLPT chart shows levels of grammar *in mistakes*, not all grammar used.
-- Chart colors are CSS variables (issue types use a validated categorical order; levels an ordinal blue ramp; the heatmap an aqua → leaf-green ramp) with light (day) and dark (night) values.
+- Chart colors are CSS variables (issue types use a validated categorical order; the heatmap an aqua → leaf-green ramp) with light (day) and dark (night) values.
 
 ## Other planned features
 
@@ -179,4 +178,4 @@ Also needed before sharing a public link: HTTPS everywhere (mic access requires 
 
 ## Env
 
-`.env` is gitignored. Keys/config go there: `CLAUDE_API_KEY`, `DEEPGRAM_API_KEY`, `ELEVEN_API_KEY`, optional `ELEVEN_VOICE_ID`, optional `JLPT_LEVEL`, optional `AVATAR_VRM` (path to the model, default `models/Voice_Agent_Test.vrm`); for the browser UI also `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`.
+`.env` is gitignored. Keys/config go there: `CLAUDE_API_KEY`, `DEEPGRAM_API_KEY`, `TTS_ENGINE` (`elevenlabs` default, or `aivis`), `ELEVEN_API_KEY`, optional `ELEVEN_VOICE_ID`, optional `AIVIS_URL`, optional `JLPT_LEVEL`, optional `AVATAR_VRM` (path to the model, default `models/Voice_Agent_Test.vrm`); for the browser UI also `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`.
