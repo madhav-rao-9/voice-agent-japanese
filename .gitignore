@@ -8,3 +8,4 @@ __pycache__/
 *.log
 *.lock
 *.vrm
+evals/results/

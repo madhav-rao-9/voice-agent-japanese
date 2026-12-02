@@ -1,9 +1,9 @@
 from dotenv import load_dotenv
 from livekit import agents
-from livekit.agents import Agent, AgentSession
+from livekit.agents import Agent, AgentSession, tts
 from livekit.agents import llm
 from livekit.plugins import anthropic, deepgram, elevenlabs
-from voicevox_tts import JapaneseSentenceTokenizer
+from voicevox_tts import JapaneseSentenceTokenizer, VoicevoxTTS, tiny_first_tokenizer
 from learner_profile import load_profile
 from emotion_tags import MoodFilter
 import os, asyncio, json, logging, sqlite3, subprocess, sys
@@ -109,6 +109,26 @@ class Assistant(Agent):
         except Exception:
             pass
 
+def make_tts() -> tts.TTS:
+    """TTS_ENGINE=aivis: local AivisSpeech (must be running); elevenlabs (default): cloud, for deployment."""
+    engine = os.getenv("TTS_ENGINE", "elevenlabs").strip().lower()
+    if engine == "aivis":
+        return tts.StreamAdapter(  # AivisSpeech can't stream, so the reply is synthesized chunk by chunk
+            tts=VoicevoxTTS(speaker=1878365376, base_url=os.getenv("AIVIS_URL", "http://127.0.0.1:10101")),  # コハク/ノーマル
+            sentence_tokenizer=tiny_first_tokenizer(),  # tiny first chunk: first audio ≈0.5s instead of ≈0.9s
+        )
+    if engine == "elevenlabs":
+        return elevenlabs.TTS(  #streams over a websocket; key from ELEVEN_API_KEY
+            model="eleven_v4_turbo",  # best-sounding Japanese of flash/multilingual_v2/v3/v3_conversational/v4_turbo, and fastest
+            encoding="mp3_44100_128",  # what the ElevenLabs site plays; default mp3_22050_32 sounds crunchy, pcm_44100 needs Pro
+            language="ja",
+            voice_id=os.getenv("ELEVEN_VOICE_ID", elevenlabs.DEFAULT_VOICE_ID),
+            #default tokenizer (blingfire) is tuned for space-separated text; split on 。、！？ instead
+            word_tokenizer=JapaneseSentenceTokenizer(),
+        )
+    raise ValueError(f"TTS_ENGINE must be 'aivis' or 'elevenlabs', not {engine!r}")
+
+
 async def entrypoint(ctx: agents.JobContext):
     """Entry point for the agent."""
 
@@ -130,14 +150,7 @@ async def entrypoint(ctx: agents.JobContext):
             api_key=os.getenv("CLAUDE_API_KEY"),  # plugin defaults to ANTHROPIC_API_KEY
             caching="ephemeral",  # system prompt + history are re-sent every turn
         ),
-        tts=elevenlabs.TTS(  #streams over a websocket; key from ELEVEN_API_KEY
-            model="eleven_v4_turbo",  # best-sounding Japanese of flash/multilingual_v2/v3/v3_conversational/v4_turbo, and fastest
-            encoding="mp3_44100_128",  # what the ElevenLabs site plays; default mp3_22050_32 sounds crunchy, pcm_44100 needs Pro
-            language="ja",
-            voice_id=os.getenv("ELEVEN_VOICE_ID", elevenlabs.DEFAULT_VOICE_ID),
-            #default tokenizer (blingfire) is tuned for space-separated text; split on 。、！？ instead
-            word_tokenizer=JapaneseSentenceTokenizer(),
-        ),
+        tts=make_tts(),
         vad=None,  # omitting it makes LiveKit load Silero by default; interruptions come from Flux transcripts
         turn_handling={
             "turn_detection": "stt",
