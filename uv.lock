@@ -1482,6 +1482,18 @@ wheels = [
 ]
 
 [[package]]
+name = "livekit-plugins-elevenlabs"
+version = "1.8.6"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "livekit-agents", extra = ["codecs"] },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/78/e3/edcec7849022e80de3ecf86f35e3ca2518383ebf0dae39d1777bfb15df7c/livekit_plugins_elevenlabs-1.8.6.tar.gz", hash = "sha256:95ff2198248a76d343be7305ecddb9c88e43a831978a5c1579b5fb7843e51fd4", size = 24466, upload-time = "2026-10-09T22:13:00.43Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/79/6a/8f4cd36c392710d5f618db046d25557f290fff0e114bad1f929b5c0d9a29/livekit_plugins_elevenlabs-1.8.6-py3-none-any.whl", hash = "sha256:d3c54b792e582bda5855389e09eff8c408a6a487f9a7c461f0b0547aa12de6b0", size = 26302, upload-time = "2026-10-09T22:12:59.029Z" },
+]
+
+[[package]]
 name = "livekit-plugins-silero"
 version = "1.8.6"
 source = { registry = "https://pypi.org/simple" }
@@ -1541,6 +1553,7 @@ dependencies = [
     { name = "livekit-api" },
     { name = "livekit-plugins-anthropic" },
     { name = "livekit-plugins-deepgram" },
+    { name = "livekit-plugins-elevenlabs" },
     { name = "livekit-plugins-silero" },
     { name = "livekit-plugins-turn-detector" },
     { name = "python-dotenv" },
@@ -1561,6 +1574,7 @@ requires-dist = [
     { name = "livekit-api", specifier = ">=1.2.1" },
     { name = "livekit-plugins-anthropic", specifier = ">=1.8.6" },
     { name = "livekit-plugins-deepgram", specifier = ">=1.8.6" },
+    { name = "livekit-plugins-elevenlabs", specifier = ">=1.8.6" },
     { name = "livekit-plugins-silero", specifier = ">=1.8.6" },
     { name = "livekit-plugins-turn-detector", specifier = ">=1.8.6" },
     { name = "python-dotenv", specifier = ">=1.0.0" },

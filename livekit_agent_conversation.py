@@ -1,10 +1,10 @@
 from dotenv import load_dotenv
 from livekit import agents
-from livekit.agents import Agent, AgentSession, tts
+from livekit.agents import Agent, AgentSession
 from livekit.agents import llm
-from livekit.plugins import anthropic, deepgram, silero
+from livekit.plugins import anthropic, deepgram, elevenlabs, silero
 from livekit.plugins.turn_detector.multilingual import MultilingualModel
-from voicevox_tts import VoicevoxTTS, JapaneseSentenceTokenizer
+from voicevox_tts import JapaneseSentenceTokenizer
 from learner_profile import load_profile
 from emotion_tags import MoodFilter
 import os, asyncio, json, logging, sqlite3, subprocess, sys
@@ -121,9 +121,13 @@ async def entrypoint(ctx: agents.JobContext):
             api_key=os.getenv("CLAUDE_API_KEY"),  # plugin defaults to ANTHROPIC_API_KEY
             caching="ephemeral",  # system prompt + history are re-sent every turn
         ),
-        tts=tts.StreamAdapter(  #text to speech, synthesized chunk by chunk in order
-            tts=VoicevoxTTS(speaker=1878365376, base_url="http://127.0.0.1:10101"),  # AivisSpeech コハク/ノーマル
-            sentence_tokenizer=JapaneseSentenceTokenizer(),
+        tts=elevenlabs.TTS(  #streams over a websocket; key from ELEVEN_API_KEY
+            model="eleven_v4_turbo",  # best-sounding Japanese of flash/multilingual_v2/v3/v3_conversational/v4_turbo, and fastest
+            encoding="mp3_44100_128",  # what the ElevenLabs site plays; default mp3_22050_32 sounds crunchy, pcm_44100 needs Pro
+            language="ja",
+            voice_id=os.getenv("ELEVEN_VOICE_ID", elevenlabs.DEFAULT_VOICE_ID),
+            #default tokenizer (blingfire) is tuned for space-separated text; split on 。、！？ instead
+            word_tokenizer=JapaneseSentenceTokenizer(),
         ),
         vad=silero.VAD.load(),
         turn_handling={
