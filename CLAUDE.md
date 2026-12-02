@@ -8,11 +8,10 @@ A voice AI agent for improving Japanese conversational skill: talk freely, get g
 
 - **Runtime:** Python 3.10+, managed with `uv`
 - **Voice pipeline:** LiveKit Agents framework (`livekit-agents`)
-- **STT:** Deepgram `nova-3` (cloud, `language="ja"`) via `livekit-plugins-deepgram`
-- **LLM (conversation):** Claude Sonnet 5.5 (`claude-sonnet-5-5`) via `livekit-plugins-anthropic`, key from `CLAUDE_API_KEY` (the plugin defaults to `ANTHROPIC_API_KEY`, so it is passed explicitly)
-- **TTS:** AivisSpeech (local, VOICEVOX-compatible HTTP API at `http://127.0.0.1:10101`, speaker コハク/ノーマル `1878365376`) — custom `VoicevoxTTS` plugin in `voicevox_tts.py` (also works with VoiceVox on port 50021). Wrapped in `tts.StreamAdapter` with `JapaneseSentenceTokenizer` so replies are synthesized clause by clause (first audio ≈0.6–1s per chunk locally); HTTP errors/timeouts are raised as LiveKit `APIError`s so the framework retries them
-- **VAD:** Silero
-- **Turn detection:** LiveKit `MultilingualModel` (supports Japanese) — reads the transcript to tell a mid-sentence pause from a finished turn; endpointing waits 0.5–5.0s
+- **STT + turn-taking:** Deepgram Flux (`deepgram.STTv2`, model `flux-general-multi`, `language_hint=["ja"]`) via `livekit-plugins-deepgram`. Flux transcribes and decides when the user's turn is over (`turn_detection="stt"`, `endpointing.min_delay=0` so LiveKit adds no wait of its own; Flux's own silence fallback is 3 s). `eot_threshold=0.85` (default 0.7 ended turns at learners' thinking pauses) and `eager_eot_threshold=0.5` (starts the reply on Flux's "probably done" signal via LiveKit preemptive generation, discarded if the user keeps talking; 0.3 started too many). First Flux session at 0.7/0.3: replies 0.79–2.38 s, ≈1.5 s median. Replaced nova-3 + Silero VAD + `MultilingualModel` + a 0.5–5 s endpointing wait, which caused most of the 4–5 s replies
+- **LLM (conversation):** Claude Sonnet 5.5 (`claude-sonnet-5-5`) via `livekit-plugins-anthropic`, key from `CLAUDE_API_KEY` (the plugin defaults to `ANTHROPIC_API_KEY`, so it is passed explicitly). `VoiceClaude` sends `output_config.effort = "low"`: by default Sonnet 5.5 thinks before every reply (first token ≈2.7–3.9s on a 30-turn conversation); low effort skips that (≈0.5–0.8s) with similar replies. `thinking: between_tools` was as fast but dropped the avatar's mood marker. Prompt caching is on (`caching="ephemeral"`)
+- **TTS:** ElevenLabs (cloud) via `livekit-plugins-elevenlabs`, model `eleven_v4_turbo` (picked by ear over `eleven_flash_v2_5`, `eleven_multilingual_v2`, `eleven_v3`, `eleven_v3_conversational`; first audio ≈0.4s; goes through ElevenLabs' text-to-dialogue API), `language="ja"`, `encoding="mp3_44100_128"` (the highest-quality format on the Starter plan, and the one the ElevenLabs site plays; the default `mp3_22050_32` sounds crunchy; `pcm_44100` needs Pro), key from `ELEVEN_API_KEY`, voice from `ELEVEN_VOICE_ID` (plugin default voice if unset). Streams over a websocket; `JapaneseSentenceTokenizer` is passed as `word_tokenizer` because the default (blingfire) splits on spaces/Western punctuation. The old local AivisSpeech plugin (`voicevox_tts.py`, `VoicevoxTTS`) is no longer used by the agent; `avatar_test.html` still uses AivisSpeech for its lip-sync check
+- **No VAD:** `vad=None` is passed explicitly (omitting it makes LiveKit load Silero). Barge-in comes from Flux's interim transcripts, and LiveKit's adaptive interruption (LiveKit Cloud only, 401 locally) is never selected without a VAD
 - **Grammar feedback:** `grammar_police.py` — Claude Sonnet 5.5 (`claude-sonnet-5-5`) reviews user turns in `transcripts.db`, maps mistakes to `bunpro_grammar_points.csv`, writes to the `grammar_feedback` table (including the turn's text and a full corrected sentence); one API call per session, tracked (with session-level patterns) in `grammar_sessions`
 - **Learner profile:** `learner_profile.py` — one Sonnet call per rebuild (details below); injected into the agent's instructions under 「# ユーザーについて」 at session start
 
@@ -22,7 +21,7 @@ A voice AI agent for improving Japanese conversational skill: talk freely, get g
 |---|---|
 | `livekit_agent_conversation.py` | The agent: `Assistant` (system prompt + injected profile; `llm_node` strips the mood marker and publishes it as `avatar.emotion`), `entrypoint` (pipeline config, greeting), shutdown callback that saves the transcript and starts `grammar_police.py` |
 | `emotion_tags.py` | `MoodFilter`: removes the leading mood marker (【うれしい】 …) from a streamed reply and maps it to a VRM expression. `uv run python emotion_tags.py` runs its self-check |
-| `voicevox_tts.py` | `VoicevoxTTS` plugin (`/audio_query` → `/synthesis`) and `JapaneseSentenceTokenizer` (splits on 。、！？) |
+| `voicevox_tts.py` | `JapaneseSentenceTokenizer` (splits on 。、！？, used for ElevenLabs) and the unused AivisSpeech `VoicevoxTTS` plugin |
 | `grammar_police.py` | Post-session grammar analysis; owns `grammar_feedback` / `grammar_sessions` schema and migrations; rebuilds the profile after analyzing |
 | `learner_profile.py` | Builds and loads the learner profile; owns the `learner_profile` schema and migrations |
 | `review.py` | CLI viewer for mistakes; `session_review()` returns one session as a dict (used by `ui_server.py`), `print_session()` renders it (also used by `grammar_police.py` for its log output) |
@@ -73,11 +72,7 @@ Never commit it — it contains personal conversations (`*.db` is gitignored). S
 uv run python livekit_agent_conversation.py console
 ```
 
-Requires AivisSpeech running locally before starting. On a fresh machine, download the turn-detector/VAD model files once first:
-
-```bash
-uv run python livekit_agent_conversation.py download-files
-```
+Requires `ELEVEN_API_KEY` and `DEEPGRAM_API_KEY` in `.env`. No local model files are needed.
 
 Grammar feedback runs automatically after each session (see Data flow). To run it by hand (or rebuild only the profile with `uv run python learner_profile.py`):
 
@@ -109,7 +104,7 @@ Plain HTML + JS, no framework, no build step: start/stop, agent state + mic acti
 
 ```bash
 livekit-server --dev                                   # once: brew install livekit
-uv run python livekit_agent_conversation.py dev        # AivisSpeech must be running
+uv run python livekit_agent_conversation.py dev
 uv run python ui_server.py                             # open http://localhost:8000 (UI_PORT to change)
 ```
 
@@ -142,7 +137,7 @@ A VRM model (VRoid Studio export, VRM 0.x or 1.0) stands beside the captions and
 | Token server | issues tokens to anyone | must authenticate the user first; the user ID goes into the token identity |
 | LiveKit server | `livekit-server --dev` | LiveKit Cloud (simplest) or self-hosted (needs TLS + TURN) |
 | Agent | `dev` on the Mac | same code in `start` mode on LiveKit Cloud agent hosting or a container host |
-| TTS | local AivisSpeech | **must change**: cloud TTS or AivisSpeech on a GPU host |
+| TTS | ElevenLabs | ElevenLabs (no change) |
 | DB | SQLite, single user | Postgres; add `user_id` to `transcripts`, `grammar_feedback`, `grammar_sessions`, `learner_profile`; `load_profile` must load by user instead of "latest row" |
 | Grammar analysis | detached subprocess | background job/queue |
 
@@ -163,4 +158,4 @@ Also needed before sharing a public link: HTTPS everywhere (mic access requires 
 
 ## Env
 
-`.env` is gitignored. Keys/config go there: `CLAUDE_API_KEY`, `DEEPGRAM_API_KEY`, optional `JLPT_LEVEL`, optional `AVATAR_VRM` (path to the model, default `models/Voice_Agent_Test.vrm`); for the browser UI also `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`.
+`.env` is gitignored. Keys/config go there: `CLAUDE_API_KEY`, `DEEPGRAM_API_KEY`, `ELEVEN_API_KEY`, optional `ELEVEN_VOICE_ID`, optional `JLPT_LEVEL`, optional `AVATAR_VRM` (path to the model, default `models/Voice_Agent_Test.vrm`); for the browser UI also `LIVEKIT_URL`, `LIVEKIT_API_KEY`, `LIVEKIT_API_SECRET`.

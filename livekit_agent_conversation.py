@@ -1,10 +1,9 @@
 from dotenv import load_dotenv
 from livekit import agents
-from livekit.agents import Agent, AgentSession, tts
+from livekit.agents import Agent, AgentSession
 from livekit.agents import llm
-from livekit.plugins import anthropic, deepgram, silero
-from livekit.plugins.turn_detector.multilingual import MultilingualModel
-from voicevox_tts import VoicevoxTTS, JapaneseSentenceTokenizer
+from livekit.plugins import anthropic, deepgram, elevenlabs
+from voicevox_tts import JapaneseSentenceTokenizer
 from learner_profile import load_profile
 from emotion_tags import MoodFilter
 import os, asyncio, json, logging, sqlite3, subprocess, sys
@@ -13,6 +12,14 @@ HERE = os.path.dirname(os.path.abspath(__file__))
 load_dotenv(os.path.join(HERE, ".env"))  # works from any folder
 logger = logging.getLogger("jp-agent")
 DB_PATH = os.path.join(HERE, "transcripts.db")  # same file as ui_server.py, whatever the cwd
+
+class VoiceClaude(anthropic.LLM):
+    """Sonnet 5.5 thinks before every reply by default (~2.5s before the first word);
+    low effort skips that for chat replies (~0.5s), with the same reply quality in tests."""
+
+    def chat(self, **kwargs):
+        return super().chat(**kwargs, extra_kwargs={"output_config": {"effort": "low"}})
+
 
 class Assistant(Agent):
     """Basic voice agent"""
@@ -107,21 +114,35 @@ async def entrypoint(ctx: agents.JobContext):
 
     #Configure the voice pipeline
     session = AgentSession(
-        stt=deepgram.STT(model="nova-3", language="ja"),
-        llm=anthropic.LLM(
+        #Flux does speech-to-text and decides when the turn is over (no VAD, no turn-detector model)
+        stt=deepgram.STTv2(
+            model="flux-general-multi",
+            language_hint=["ja"],
+            #how sure Flux must be that the turn is over (default 0.7). At 0.7 it ended learners' turns
+            #at thinking pauses (「南部にだから」「そうですね。」) and the agent kept getting cut off
+            eot_threshold=0.85,
+            #start the reply early on a "probably done" signal; thrown away if the user keeps talking.
+            #0.3 started (and discarded) too many replies while the learner spoke in fragments
+            eager_eot_threshold=0.5,
+        ),
+        llm=VoiceClaude(
             model="claude-sonnet-5-5",
             api_key=os.getenv("CLAUDE_API_KEY"),  # plugin defaults to ANTHROPIC_API_KEY
+            caching="ephemeral",  # system prompt + history are re-sent every turn
         ),
-        tts=tts.StreamAdapter(  #text to speech, synthesized chunk by chunk in order
-            tts=VoicevoxTTS(speaker=1878365376, base_url="http://127.0.0.1:10101"),  # AivisSpeech コハク/ノーマル
-            sentence_tokenizer=JapaneseSentenceTokenizer(),
+        tts=elevenlabs.TTS(  #streams over a websocket; key from ELEVEN_API_KEY
+            model="eleven_v4_turbo",  # best-sounding Japanese of flash/multilingual_v2/v3/v3_conversational/v4_turbo, and fastest
+            encoding="mp3_44100_128",  # what the ElevenLabs site plays; default mp3_22050_32 sounds crunchy, pcm_44100 needs Pro
+            language="ja",
+            voice_id=os.getenv("ELEVEN_VOICE_ID", elevenlabs.DEFAULT_VOICE_ID),
+            #default tokenizer (blingfire) is tuned for space-separated text; split on 。、！？ instead
+            word_tokenizer=JapaneseSentenceTokenizer(),
         ),
-        vad=silero.VAD.load(),
+        vad=None,  # omitting it makes LiveKit load Silero by default; interruptions come from Flux transcripts
         turn_handling={
-            #end-of-turn model reads the transcript, so a mid-sentence pause doesn't end the turn
-            "turn_detection": MultilingualModel(),
-            #learners pause to think; when the model says the sentence isn't done, wait up to 5s
-            "endpointing": {"min_delay": 0.5, "max_delay": 5.0},
+            "turn_detection": "stt",
+            #LiveKit otherwise waits another 0.5s after Flux has already decided the turn is over
+            "endpointing": {"min_delay": 0.0},
         },
     )
     
