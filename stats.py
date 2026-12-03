@@ -10,7 +10,7 @@ would merge days of practice into one. Minutes are estimated from the first to t
 from collections import Counter, defaultdict
 from datetime import date, datetime, timedelta
 import json, re, sqlite3, time
-from learner_profile import LEVELS, latest_profile, recency_weight
+from learner_profile import recency_weight
 
 BLOCK_GAP = 30 * 60
 ROLLING = 3
@@ -199,13 +199,6 @@ def compute_stats(con, points, now=None):
                               "url": url, "misses": len(hits), "last_missed": day(max(h["ts"] for h in hits))})
         fixed.sort(key=lambda f: f["misses"], reverse=True)
 
-    # ---- JLPT level of the grammar in mistakes, per month
-    levels = defaultdict(Counter)
-    for i in found:
-        if i["key"] in points:
-            levels[time.strftime("%Y-%m", time.localtime(i["ts"]))][i["key"].split("-")[0]] += 1
-    levels = [{"month": m, **{lv: c.get(lv, 0) for lv in LEVELS}} for m, c in sorted(levels.items())]
-
     # ---- average turn length per practice block (grouped turns, so STT fragments don't drag it down)
     lengths = defaultdict(list)
     for t in turns:
@@ -213,10 +206,6 @@ def compute_stats(con, points, now=None):
             lengths[t["block"]].append(chars(t["text"]))
     turn_length = [{"date": blocks[bi]["date"], "avg": round(sum(v) / len(v), 1), "turns": len(v)}
                    for bi, v in sorted(lengths.items())]
-
-    profile = latest_profile(con) if con.execute(
-        "SELECT 1 FROM sqlite_master WHERE type='table' AND name='learner_profile'").fetchone() else None
-    topics = profile["topics"] if profile else []
 
     practiced = [b for b in blocks if b["user_turns"]]
     return {
@@ -234,9 +223,7 @@ def compute_stats(con, points, now=None):
         "weak_spots": weak_spots,
         "fixed": fixed,
         "fixed_enough_data": enough_data,
-        "levels": levels,
         "turn_length": turn_length,
-        "topics": topics,
     }
 
 

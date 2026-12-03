@@ -30,8 +30,6 @@
     /* issue types: categorical slots in fixed order */
     --t-particle: #2a78d6; --t-wa_ga: #eb6834; --t-conjugation: #1baf7a; --t-word_choice: #eda100;
     --t-register: #e87ba4; --t-filler: #008300; --t-other: #6250d6;
-    /* JLPT levels: ordinal blue ramp, N5 light -> N1 dark */
-    --lv-N5: #86b6ef; --lv-N4: #5598e7; --lv-N3: #2a78d6; --lv-N2: #1c5cab; --lv-N1: #104281;
   }
   @media (prefers-color-scheme: dark) {
     :root {
@@ -47,7 +45,6 @@
       --heat-0: rgba(255, 255, 255, .08); --heat-1: #14505f; --heat-2: #1b8388; --heat-3: #35b67d; --heat-4: #8be88f;
       --t-particle: #3987e5; --t-wa_ga: #d95926; --t-conjugation: #199e70; --t-word_choice: #c98500;
       --t-register: #d55181; --t-filler: #0ca30c; --t-other: #9085e9;
-      --lv-N5: #184f95; --lv-N4: #2a78d6; --lv-N3: #5598e7; --lv-N2: #86b6ef; --lv-N1: #b7d3f6;
     }
   }
   /* registered so the orb's colours can cross-fade between states */
@@ -104,7 +101,6 @@
     display: flex; flex-direction: column; align-items: center; gap: 1px;
     color: var(--muted); text-decoration: none; font-size: 14px; line-height: 1.3; transition: background .2s, color .2s;
   }
-  .nav svg { width: 24px; height: 24px; margin-bottom: 3px; }
   .nav small { font-size: 10.5px; letter-spacing: .04em; opacity: .85; font-family: Frutiger, "Segoe UI", "Lucida Grande", system-ui, sans-serif; }
   .nav:hover { background: var(--inset); color: var(--text); }
   .nav[aria-current] {
@@ -114,15 +110,26 @@
     text-shadow: 0 1px 1px rgba(0, 50, 100, .45);
   }
 
-  button.nav { font-family: inherit; background: none; cursor: pointer; margin-top: 10px; }
-  .nav[aria-pressed="true"] { color: var(--text); background: var(--inset); border-color: var(--inset-rim); box-shadow: inset 0 1px 0 var(--hl); }
-
   .pane { min-height: 0; display: flex; flex-direction: column; overflow: hidden; }
   .scroll {
-    position: relative; z-index: 1; flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: thin; scrollbar-color: var(--line) transparent;
+    position: relative; z-index: 1; flex: 1; min-height: 0; overflow-y: auto; scrollbar-width: none;
     -webkit-mask: linear-gradient(transparent, #000 22px, #000 calc(100% - 22px), transparent);
     mask: linear-gradient(transparent, #000 22px, #000 calc(100% - 22px), transparent);
   }
+  .scroll::-webkit-scrollbar { display: none; }
+  /* our own scrollbar: a clear glass pill that shows while scrolling (or hovered/dragged), like macOS overlay bars */
+  .sbar {
+    position: absolute; z-index: 2; right: 7px; width: 7px; border-radius: 99px; cursor: grab; touch-action: none;
+    /* clear glass: a pale sheen with a bright rim, and a faint blue edge so it reads on the white pane */
+    background: linear-gradient(90deg, rgba(255, 255, 255, .75), rgba(255, 255, 255, .3) 55%, rgba(255, 255, 255, .5));
+    -webkit-backdrop-filter: blur(6px) saturate(160%); backdrop-filter: blur(6px) saturate(160%);
+    box-shadow: inset 0 0 0 1px var(--rim), 0 0 0 1px rgba(20, 90, 160, .26), 0 2px 10px -2px rgba(8, 70, 130, .4);
+    opacity: 0; transition: opacity .45s, width .15s, right .15s;
+  }
+  .sbar::before { content: ""; position: absolute; inset: 0 -6px; }  /* bigger grab target than the thin pill */
+  .sbar.on { opacity: .9; transition-duration: .12s, .15s, .15s; }
+  .sbar:hover, .sbar.drag { opacity: 1; width: 10px; right: 5.5px; }
+  .sbar.drag { cursor: grabbing; }
   .scroll > div { max-width: 780px; margin: 0 auto; padding: 30px clamp(16px, 3vw, 30px) 26px; }
   .hero { display: none; text-align: center; }
   .hero h1 { margin: 0; font-size: clamp(26px, 4.2vw, 38px); font-weight: 300; letter-spacing: .06em; line-height: 1.35; }
@@ -304,16 +311,7 @@
   .spots .n { color: var(--muted); font-size: 13px; flex: none; text-align: right; }
   .chips { display: flex; flex-wrap: wrap; gap: 6px; }
   .chips .chip { margin: 0; }
-  .chips .topic { font-size: 13px; background: var(--inset); border: 1px solid var(--inset-rim); border-radius: 999px; padding: 3px 12px; }
   .won { color: var(--good); border-color: var(--good); padding: 2px 10px; }
-  .lvl-row { display: flex; align-items: center; gap: 10px; margin: 6px 0; font-size: 13px; }
-  .lvl-row .m { width: 76px; color: var(--muted); flex: none; white-space: nowrap; }
-  .lvl-row .bar { flex: 1; display: flex; gap: 2px; height: 14px; }
-  .lvl-row .bar i { display: block; height: 100%; }
-  .lvl-row .bar i:first-child { border-radius: 7px 0 0 7px; }
-  .lvl-row .bar i:last-child { border-radius: 0 7px 7px 0; }
-  .lvl-row .bar i:only-child { border-radius: 7px; }
-  .lvl-row .t { width: 2.5em; color: var(--muted); text-align: right; flex: none; }
   #tip {
     position: fixed; pointer-events: none; z-index: 10; background: var(--text); color: var(--bg);
     font-size: 13px; padding: 5px 11px; border-radius: 999px; white-space: nowrap; transform: translate(-50%, calc(-100% - 10px));
@@ -335,9 +333,7 @@
     .rail { flex-direction: row; justify-content: center; align-self: auto; padding: 6px 12px; border-radius: 26px; }
     .rail::before { display: none; }
     .nav { flex-direction: row; width: auto; gap: 7px; padding: 7px 14px; }
-    .nav svg { margin: 0; width: 20px; height: 20px; }
     .nav small { display: none; }
-    button.nav { margin: 0 0 0 6px; }
     body[data-avatar="on"][data-view="practice"] {  /* the avatar becomes a band above the captions */
       .pane { grid-template-columns: minmax(0, 1fr); grid-template-rows: minmax(110px, 30vh) minmax(0, 1fr) auto; }
       .scroll { grid-area: 2 / 1; }
@@ -377,21 +373,16 @@
 <div class="app">
   <nav class="rail glass" aria-label="Views">
     <a class="nav" id="navPractice" href="#practice" title="Practice">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M4.5 6.5a3 3 0 0 1 3-3h9a3 3 0 0 1 3 3v6a3 3 0 0 1-3 3h-4.2L8 19.5v-4h-.5a3 3 0 0 1-3-3z"/><path d="M9 8.6h6M9 11.4h3.6"/></svg>
       練習<small>Practice</small>
     </a>
     <a class="nav" id="navStats" href="#stats" title="Statistics">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 19.5v-6M12 19.5v-14M19 19.5v-9.5"/></svg>
       記録<small>Statistics</small>
     </a>
-    <button class="nav" id="navAvatar" type="button" aria-pressed="false" title="Show or hide the avatar">
-      <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="8.4" r="3.9"/><path d="M4.6 20c.7-3.9 3.6-6 7.4-6s6.700 2.100 7.400 6"/></svg>
-      キャラ<small>Avatar</small>
-    </button>
   </nav>
 
   <main class="pane glass">
     <div class="avatar" id="avatar" aria-hidden="true"></div>
+    <div class="sbar" id="sbar" aria-hidden="true" hidden></div>
     <div class="scroll" id="scroll">
       <div id="practiceView">
         <div class="hero">
@@ -422,6 +413,7 @@ const { Room, RoomEvent, ParticipantEvent, Track, ParticipantKind } = LivekitCli
 const btn = document.getElementById("btn");
 const stage = document.getElementById("stage");      // dock: orb + state label + mic bars
 const scroller = document.getElementById("scroll");
+const sbar = document.getElementById("sbar");
 const pillText = document.getElementById("pillText");
 const captions = document.getElementById("captions");
 const reviewEl = document.getElementById("review");
@@ -441,6 +433,7 @@ function setState(state) {
   pillText.textContent = STATE_LABELS[state] || state;
   avatar?.setActivity(state);           // anything that isn't listening/thinking/speaking is idle to the avatar
   showEmotion();
+  if (state === "speaking") playAgentGesture();
 }
 
 function setPhase(next) {
@@ -458,25 +451,57 @@ function esc(s) {
   return String(s ?? "").replace(/[&<>"']/g, c => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;", "'": "&#39;" }[c]));
 }
 
+// ---------- scrollbar: the native one is hidden; this pill follows the scroll and can be dragged ----------
+const SBAR_INSET = 14;       // keeps the pill clear of the pane's rounded corners and the fade at the edges
+let sbarTimer = 0;
+function placeSbar() {
+  const { scrollTop, scrollHeight, clientHeight } = scroller;
+  sbar.hidden = scrollHeight <= clientHeight + 1;
+  if (sbar.hidden) return;
+  const track = clientHeight - 2 * SBAR_INSET;
+  const len = Math.max(36, track * clientHeight / scrollHeight);
+  sbar.style.height = len + "px";
+  sbar.style.top = scroller.offsetTop + SBAR_INSET + (track - len) * scrollTop / (scrollHeight - clientHeight) + "px";
+}
+function flashSbar() {
+  sbar.classList.add("on");
+  clearTimeout(sbarTimer);
+  sbarTimer = setTimeout(() => sbar.classList.remove("on"), 900);
+}
+scroller.addEventListener("scroll", () => { placeSbar(); flashSbar(); }, { passive: true });
+const sbarSize = new ResizeObserver(placeSbar);
+sbarSize.observe(scroller);
+for (const view of scroller.children) sbarSize.observe(view);   // content growing (captions, stats) changes the pill's length
+sbar.addEventListener("pointerdown", e => {
+  e.preventDefault();
+  sbar.setPointerCapture(e.pointerId);
+  sbar.classList.add("drag");
+  const y0 = e.clientY, top0 = scroller.scrollTop;
+  const { scrollHeight, clientHeight } = scroller;
+  const ratio = (scrollHeight - clientHeight) / (clientHeight - 2 * SBAR_INSET - sbar.offsetHeight);
+  const move = ev => { scroller.scrollTop = top0 + (ev.clientY - y0) * ratio; };
+  const end = () => { sbar.classList.remove("drag"); sbar.removeEventListener("pointermove", move); };
+  sbar.addEventListener("pointermove", move);
+  sbar.addEventListener("lostpointercapture", end, { once: true });
+});
+
 // ---------- avatar ----------
 // Optional: if WebGL, the CDN or the model fails, this logs it and the page stays the orb-only page.
 // Everything goes through AvatarController (avatar/); nothing here touches the model itself.
 const avatarEl = document.getElementById("avatar");
-const navAvatar = document.getElementById("navAvatar");
 // full strength is a stage face (eyes shut, mouth wide); these suit a conversation
 const EMOTION_STRENGTH = { happy: 0.3, surprised: 0.6, sad: 0.5, relaxed: 0.6 };
 let avatar = null;           // AvatarController, once the model is on screen
 let avatarLoad = "new";      // new | loading | ready | failed
-let avatarOn = true;         // the rail toggle, remembered in this browser
 let agentTrack = null;       // the agent's voice, for lip-sync
 let agentEmotion = "neutral";
 let calmTimer = 0;
-try { avatarOn = localStorage.getItem("avatar") !== "off"; } catch {}
+let agentGesture = null;     // the reply's gesture (attribute avatar.gesture), played when that reply starts speaking
+let nodTimer = 0, lastNod = 0;
 
 function syncAvatar() {
-  const on = avatarOn && avatarLoad !== "failed";
+  const on = avatarLoad !== "failed";
   document.body.dataset.avatar = on ? "on" : "off";   // the layout makes room for it (or not) in CSS
-  navAvatar.setAttribute("aria-pressed", on);
   if (on && avatarLoad === "new") loadAvatar();        // three.js and the model are only downloaded when wanted
   avatar?.setEnabled(on && document.body.dataset.view === "practice");  // off or out of sight: no drawing at all
 }
@@ -497,7 +522,6 @@ async function loadAvatar() {
     console.warn("Avatar unavailable, continuing without it:", err);
     loading?.dispose();
     avatarLoad = "failed";
-    navAvatar.hidden = true;
   }
   syncAvatar();
 }
@@ -512,16 +536,27 @@ function showEmotion() {
   else avatar?.setEmotion("neutral");
 }
 
+function playAgentGesture() {
+  if (agentGesture) avatar?.playGesture(agentGesture);
+  agentGesture = null;
+}
+
+// While the user talks, a small nod when they pause, the way a listener nods along. Interim transcripts keep
+// arriving while they speak, so the timer only runs out in a pause.
+function nodAlong() {
+  clearTimeout(nodTimer);
+  nodTimer = setTimeout(() => {
+    if (document.body.dataset.state !== "listening" || performance.now() - lastNod < 2500) return;
+    lastNod = performance.now();
+    avatar?.playGesture("nod", 0.5);
+  }, 600);
+}
+
 function followAgentVoice(mediaStreamTrack) {
   agentTrack = mediaStreamTrack;
   avatar?.followAudio(agentTrack);
 }
 
-navAvatar.addEventListener("click", () => {
-  avatarOn = !avatarOn;
-  try { localStorage.setItem("avatar", avatarOn ? "on" : "off"); } catch {}
-  syncAvatar();
-});
 
 // ---------- captions ----------
 // STT finalizes each phrase as its own segment; consecutive segments from the same speaker are merged
@@ -530,6 +565,7 @@ let turn = null;  // { isMe, el, segs: Map(segmentId -> {text, final}) }
 
 function showCaption(segmentId, text, isMe, final) {
   document.getElementById("emptyHint")?.remove();
+  if (isMe) nodAlong();
   let t = bubbles.get(segmentId);
   if (!t) {
     if (!turn || turn.isMe !== isMe) {
@@ -575,6 +611,7 @@ async function start() {
   bubbles.clear();
   turn = null;
   agentEmotion = "neutral";
+  agentGesture = null;
 
   try {
     const res = await fetch("/api/token");
@@ -600,8 +637,13 @@ async function start() {
     room.on(RoomEvent.ParticipantAttributesChanged, (changed, participant) => {
       if (participant.kind !== ParticipantKind.AGENT) return;
       if (changed["avatar.emotion"]) agentEmotion = changed["avatar.emotion"];
+      // "wave#12": a new number every reply; an empty name means this reply has no gesture
+      if (changed["avatar.gesture"] != null) agentGesture = changed["avatar.gesture"].split("#")[0] || null;
       if (changed["lk.agent.state"]) setState(changed["lk.agent.state"]);
-      else if (changed["avatar.emotion"]) showEmotion();
+      else {
+        if (changed["avatar.emotion"]) showEmotion();
+        if (changed["avatar.gesture"] != null && document.body.dataset.state === "speaking") playAgentGesture();  // arrived after the voice started
+      }
     });
     room.on(RoomEvent.ParticipantConnected, (p) => {
       if (p.kind === ParticipantKind.AGENT) setState(p.attributes["lk.agent.state"] || "initializing");
@@ -785,7 +827,6 @@ const TYPES = [  // fixed categorical order: color follows the type, never its r
   ["particle", "Particle"], ["wa_ga", "は / が"], ["conjugation", "Conjugation"], ["word_choice", "Word choice"],
   ["register", "Register"], ["filler", "Filler"], ["other", "Other"],
 ];
-const LEVELS = ["N5", "N4", "N3", "N2", "N1"];
 const MONTHS = ["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"];
 
 const ymd = d => `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, "0")}-${String(d.getDate()).padStart(2, "0")}`;
@@ -871,6 +912,12 @@ function renderStats(s) {
         value: w => w.chars, label: weekLabel, color: "var(--me)",
         tip: w => `Week of ${weekLabel(w)} · ${w.chars.toLocaleString()} characters · ${w.minutes} min`,
       }) : emptyNote("Practice a few sessions to see your weekly volume.")}
+      <h3>Average turn length (characters)</h3>
+      ${s.turn_length.length ? lineChart(s.turn_length, {
+        fmt: v => Math.round(v), label: p => shortDay(p.date),
+        line: { value: p => p.avg, color: "var(--me)", dots: true,
+                tip: p => `${shortDay(p.date)} · ${p.avg} characters per turn (${plural(p.turns, "turn")})` },
+      }) : emptyNote("Needs analyzed sessions.")}
     </section>
 
     <section>
@@ -895,25 +942,6 @@ function renderStats(s) {
         line: { value: w => w.mistakes_per_100, color: "var(--accent)", dots: true,
                 tip: w => `Week of ${weekLabel(w)} · ${w.mistakes_per_100} mistakes per 100 characters (${w.issues} in ${w.graded_chars.toLocaleString()})` },
       }) : emptyNote("Needs analyzed sessions.")}
-    </section>
-
-    <section>
-      <h2>Level &amp; range</h2>
-      <h3>JLPT level of the grammar in your mistakes</h3>
-      ${s.levels.length ? legend(LEVELS.map(l => [l, `var(--lv-${l})`])) + s.levels.map(m => {
-        const total = LEVELS.reduce((a, l) => a + m[l], 0);
-        const [y, mo] = m.month.split("-");
-        return `<div class="lvl-row"><span class="m">${MONTHS[mo - 1]} ${y}</span><span class="bar">${LEVELS.filter(l => m[l]).map(l =>
-          `<i style="flex:${m[l]};background:var(--lv-${l})" data-tip="${MONTHS[mo - 1]} · ${l}: ${m[l]} of ${total}"></i>`).join("")}</span><span class="t">${total}</span></div>`;
-      }).join("") + `<p class="sub" style="margin-top:8px">Everyday spoken Japanese is mostly N5–N4 grammar (roughly two-thirds or more), even in polite speech. N3–N2 adds nuance, hedging and keigo (お〜になる, いたす, 〜かと思います). N1 is mostly written or formal, so it's rare in conversation. Mostly N5–N4 here is normal; N3–N2 showing up means you're reaching for more nuance.</p>` : emptyNote("No Bunpro-tagged mistakes yet.")}
-      <h3>Average turn length (characters)</h3>
-      ${s.turn_length.length ? lineChart(s.turn_length, {
-        fmt: v => Math.round(v), label: p => shortDay(p.date),
-        line: { value: p => p.avg, color: "var(--me)", dots: true,
-                tip: p => `${shortDay(p.date)} · ${p.avg} characters per turn (${plural(p.turns, "turn")})` },
-      }) : emptyNote("Needs analyzed sessions.")}
-      <h3>Topics covered · ${s.topics.length}</h3>
-      ${s.topics.length ? `<div class="chips">${s.topics.map(x => `<span class="topic">${esc(x)}</span>`).join("")}</div>` : emptyNote("Topics appear once your learner profile is built.")}
     </section>`;
   const wrap = statsView.querySelector(".heat-wrap");
   if (wrap) wrap.scrollLeft = wrap.scrollWidth;  // newest week in view

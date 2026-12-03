@@ -1,5 +1,6 @@
 import asyncio, io, re, wave
 import aiohttp
+import budoux
 from livekit.agents import tts, tokenize, utils, APIConnectionError, APIStatusError, APITimeoutError
 from livekit.agents.types import DEFAULT_API_CONNECT_OPTIONS, APIConnectOptions
 from livekit.agents.tokenize import token_stream
@@ -12,6 +13,14 @@ _JA_CHUNK = re.compile(r".+?(?:[。、！？!?\n]+[」』）)]*|$)", re.S)
 
 def split_japanese(text: str) -> list[str]:
     return [c for c in _JA_CHUNK.findall(text) if c.strip()]
+
+_phrases = None
+
+def split_phrases(text: str) -> list[str]:
+    """Japanese phrases (文節-like: 最近 | 寒いから | 温かい | ラーメンは), from BudouX. Loaded on first use."""
+    global _phrases
+    _phrases = _phrases or budoux.load_default_japanese_parser()
+    return _phrases.parse(text)
 
 class JapaneseSentenceTokenizer(tokenize.SentenceTokenizer):
     def __init__(self, min_chunk_len: int = 4):
@@ -28,13 +37,15 @@ class JapaneseSentenceTokenizer(tokenize.SentenceTokenizer):
         )
 
 def plan_chunks(buf: str, emitted: int, schedule: list[float], hard_first: int | None,
-                final: bool) -> tuple[list[str], str]:
+                final: bool, phrase_first: int | None = None) -> tuple[list[str], str]:
     """Cut the complete chunks off the front of `buf`. Returns (chunks, rest).
 
     Chunk k must be at least schedule[min(k, len-1)] characters, made of whole clauses
-    (split on 。、！？). A clause counts as complete once text after it has arrived. The first
-    chunk is also cut after `hard_first` characters if no clause has ended by then, so audio can
-    start before the first 、. `final` flushes whatever is left as the last chunk.
+    (split on 。、！？). A clause counts as complete once text after it has arrived. If the first clause
+    is still open after `phrase_first` characters, the first chunk is cut at the last phrase boundary
+    seen so far (the last phrase may still be growing, so it waits), so a long first clause doesn't hold
+    up the first audio and no word is split. `hard_first` cuts after that many characters even
+    mid-word (the old behaviour, kept for the eval). `final` flushes whatever is left as the last chunk.
     """
     chunks: list[str] = []
     while buf:
@@ -44,6 +55,13 @@ def plan_chunks(buf: str, emitted: int, schedule: list[float], hard_first: int |
         if k == 0 and hard_first and not complete and len(buf) >= hard_first:
             chunks.append(buf[:hard_first])
             buf = buf[hard_first:]
+            continue
+        if k == 0 and phrase_first and not complete and not final and len(buf) >= phrase_first:
+            head = "".join(split_phrases(buf)[:-1])
+            if not head:
+                break  # one long phrase so far: wait for its end rather than cut inside it
+            chunks.append(head)
+            buf = buf[len(head):]
             continue
         target = schedule[min(k, len(schedule) - 1)]
         size, n = 0, 0
@@ -61,14 +79,14 @@ def plan_chunks(buf: str, emitted: int, schedule: list[float], hard_first: int |
 
 
 class ScheduledChunkStream(tokenize.SentenceStream):
-    def __init__(self, schedule: list[float], hard_first: int | None):
+    def __init__(self, schedule: list[float], hard_first: int | None, phrase_first: int | None):
         super().__init__()
-        self._schedule, self._hard_first = schedule, hard_first
+        self._schedule, self._hard_first, self._phrase_first = schedule, hard_first, phrase_first
         self._buf, self._emitted = "", 0
 
     def _emit(self, final: bool) -> None:
         chunks, self._buf = plan_chunks(self._buf, self._emitted, self._schedule,
-                                        self._hard_first, final)
+                                        self._hard_first, final, self._phrase_first)
         for c in chunks:
             self._event_ch.send_nowait(TokenData(token=c))
         self._emitted += len(chunks)
@@ -90,22 +108,25 @@ class ScheduledChunkStream(tokenize.SentenceStream):
 
 
 class ScheduledChunker(tokenize.SentenceTokenizer):
-    def __init__(self, schedule: list[float], hard_first: int | None = None):
-        self._schedule, self._hard_first = schedule, hard_first
+    def __init__(self, schedule: list[float], hard_first: int | None = None, phrase_first: int | None = None):
+        self._schedule, self._hard_first, self._phrase_first = schedule, hard_first, phrase_first
 
     def tokenize(self, text: str, *, language: str | None = None) -> list[str]:
-        return plan_chunks(text, 0, self._schedule, self._hard_first, final=True)[0]
+        return plan_chunks(text, 0, self._schedule, self._hard_first, final=True, phrase_first=self._phrase_first)[0]
 
     def stream(self, *, language: str | None = None) -> tokenize.SentenceStream:
-        return ScheduledChunkStream(self._schedule, self._hard_first)
+        return ScheduledChunkStream(self._schedule, self._hard_first, self._phrase_first)
 
 
-def tiny_first_tokenizer() -> ScheduledChunker:
+PHRASE_FIRST = 12  # a first clause longer than this is cut at a phrase boundary
+
+def phrase_first_tokenizer() -> ScheduledChunker:
     """AivisSpeech can't stream: it renders a whole chunk before any audio, at ~0.4 s + ~0.05 s per
-    character. So the first chunk is the first clause or 6 characters, whichever comes first, then one
-    clause per chunk. evals/tts_latency.py: first audio 0.51 s p50 / 0.60 s p95, vs 0.89 / 2.47 s
-    splitting on every 。、！？ with JapaneseSentenceTokenizer; growing later chunks caused gaps."""
-    return ScheduledChunker([1], hard_first=6)
+    character, and each chunk gets its own pitch contour. So: one clause per chunk (cut on 。、！？), and a
+    first clause longer than PHRASE_FIRST characters is cut at a phrase boundary, never inside a word.
+    The earlier tiny-first chunker (a hard cut after 6 characters) started sooner but split words like
+    ありがとうございます, breaking their pitch accent. Numbers: evals/tts_latency.py, CLAUDE.md."""
+    return ScheduledChunker([1], phrase_first=PHRASE_FIRST)
 
 
 class VoicevoxTTS(tts.TTS):
