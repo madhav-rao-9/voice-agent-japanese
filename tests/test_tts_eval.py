@@ -6,7 +6,7 @@ import os, sys
 
 sys.path.insert(0, os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 from evals.tts_latency import stalls  # noqa: E402
-from voicevox_tts import plan_chunks, ScheduledChunker, tiny_first_tokenizer  # noqa: E402
+from voicevox_tts import plan_chunks, ScheduledChunker, phrase_first_tokenizer  # noqa: E402
 
 TEXT = "へえ、それは面白いですね！昨日は駅前の新しい喫茶店に行ったんですか。どんな雰囲気でしたか。"
 
@@ -22,15 +22,30 @@ async def stream_chunks(chunker, text, piece=2):
 
 async def test_no_text_lost_or_reordered():
     for chunker in (ScheduledChunker([1], hard_first=6), ScheduledChunker([1, 20, 40], hard_first=6),
-                    ScheduledChunker([float("inf")])):
+                    ScheduledChunker([float("inf")]), phrase_first_tokenizer(), ScheduledChunker([1], phrase_first=4)):
         assert "".join(await stream_chunks(chunker, TEXT)) == TEXT
         assert "".join(chunker.tokenize(TEXT)) == TEXT
 
 
 async def test_tiny_first_chunk():
-    assert await stream_chunks(tiny_first_tokenizer(), TEXT) == ["へえ、", "それは面白いですね！", "昨日は駅前の新しい喫茶店に行ったんですか。", "どんな雰囲気でしたか。"]
-    # no clause ends within 6 characters: cut there anyway
-    assert (await stream_chunks(ScheduledChunker([1], hard_first=6), "昨日は駅前の新しい喫茶店に行きました。"))[0] == "昨日は駅前の"
+    # no clause ends within 6 characters: cut there anyway, even inside a word
+    assert (await stream_chunks(ScheduledChunker([1], hard_first=6), "ありがとうございます！"))[0] == "ありがとうご"
+
+
+async def test_phrase_first_chunk():
+    # a short first clause goes out whole, then one clause per chunk
+    assert await stream_chunks(phrase_first_tokenizer(), TEXT) == ["へえ、", "それは面白いですね！", "昨日は駅前の新しい喫茶店に行ったんですか。", "どんな雰囲気でしたか。"]
+    # short enough never to be cut, though BudouX would split it between ありがとう and ございます
+    assert (await stream_chunks(phrase_first_tokenizer(), "ありがとうございます！とても嬉しいです。"))[0] == "ありがとうございます！"
+    # a long first clause is cut between phrases once it passes 12 characters, whatever size the pieces arrive in
+    for piece in (1, 2, 5):
+        first = (await stream_chunks(phrase_first_tokenizer(), "最近寒いから温かいラーメンは本当においしいですよね。", piece))[0]
+        assert first in ("最近寒いから", "最近寒いから温かい", "最近寒いから温かいラーメンは"), first
+
+
+async def test_phrase_first_waits_inside_a_long_phrase():
+    # one 14-character katakana word: no boundary to cut at, so it waits for the clause to end
+    assert plan_chunks("コミュニケーションプログラム", 0, [1], None, final=False, phrase_first=12) == ([], "コミュニケーションプログラム")
 
 
 async def test_chunks_grow():

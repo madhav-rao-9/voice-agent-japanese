@@ -9,16 +9,58 @@ const EMOTIONS = ["happy", "angry", "sad", "relaxed", "surprised"];
 const ACTIVITIES = ["idle", "listening", "thinking", "speaking"];
 const BONES = ["hips", "spine", "chest", "neck", "head", "leftShoulder", "rightShoulder",
   "leftUpperArm", "rightUpperArm", "leftLowerArm", "rightLowerArm", "leftHand", "rightHand"];
+// only posed by POSES (rest = straight), so they are reset every frame along with everything else
+const FINGERS = ["left", "right"].flatMap(side => ["Index", "Middle", "Ring", "Little"].flatMap(f =>
+  ["Proximal", "Intermediate", "Distal"].map(s => `${side}${f}${s}`)));
 
 // 30 frames a second is enough for a talking head, and every frame costs CPU the local TTS wants
 const FRAME_MS = 1000 / 30;
 // framing: from just above the hair down to the chest, never narrower than the shoulders
 const VIEW_HEIGHT = 0.62, VIEW_WIDTH = 0.46, HEADROOM = 0.04;
+// Speech never needs the model's full mouth: at weight 1 every shape is a shout. MOUTH_MAX caps the loudest
+// syllable; MOUTH_SIZE keeps the narrow vowels narrower than the open ones, as in real speech.
+const MOUTH_MAX = 0.55;
+const MOUTH_SIZE = { aa: 1, oh: 0.85, ee: 0.75, ou: 0.65, ih: 0.6 };
 // a VRM loads in a T-pose; this is how far the arms come down (radians)
 const ARM_DOWN = 1.24;
 
 // fraction of the way to a goal to move this frame, the same at any frame rate
 const ease = (rate, dt) => 1 - Math.exp(-rate * dt);
+const smooth = (a, b, x) => { const k = Math.min(1, Math.max(0, (x - a) / (b - a))); return k * k * (3 - 2 * k); };
+// 0 -> 1 by `rise`, holds, back to 0 from `fall` to the end (p is the gesture's progress 0..1)
+const envelope = (p, rise, fall) => smooth(0, rise, p) * (1 - smooth(fall, 1, p));
+
+// Rotations added on top of the rest pose, per bone [x, y, z] in radians. Exported so the test page can tune them live.
+// Positive x tips the head/spine forward; the right arm hangs from +Z rotation, the left from -Z.
+export const POSES = {
+  // index finger on the chin, other fingers curled, the left forearm across the waist under that elbow.
+  // Arm angles were fitted to wrist/elbow positions on Voice_Agent_Test.vrm; another model may need new ones.
+  think: {
+    rightUpperArm: [-0.48, 0.05, 0.15], rightLowerArm: [0, 2.19, 0.41], rightHand: [0, 0, -0.3],
+    leftUpperArm: [-0.43, 0.23, -0.2], leftLowerArm: [0, -1.07, -1.4],
+    rightIndexProximal: [0, 0, 0.15], rightIndexIntermediate: [0, 0, 0.1], rightIndexDistal: [0, 0, 0.1],
+    ...Object.fromEntries(["Middle", "Ring", "Little"].flatMap(f => [
+      [`right${f}Proximal`, [0, 0, 1.3]], [`right${f}Intermediate`, [0, 0, 1.5]], [`right${f}Distal`, [0, 0, 1.0]]])),
+    // the supporting hand relaxed rather than flat (the left hand curls the other way)
+    ...Object.fromEntries(["Index", "Middle", "Ring", "Little"].flatMap(f => [
+      [`left${f}Proximal`, [0, 0, -0.5]], [`left${f}Intermediate`, [0, 0, -0.7]], [`left${f}Distal`, [0, 0, -0.4]]])),
+  },
+};
+// How long thinking has to last before the hand goes up: shorter waits would make it flick up and straight down
+const THINK_POSE_AFTER = 0.3;
+
+// Short one-off movements, played over whatever the body is doing. `at(p, t)` returns rotations to add.
+export const GESTURES = {
+  nod: { dur: 0.6, at: p => { const d = Math.sin(Math.PI * p) ** 2; return { head: [0.16 * d, 0, 0], neck: [0.05 * d, 0, 0] }; } },
+  bow: { dur: 1.7, at: p => { const e = envelope(p, 0.3, 0.6); return { spine: [0.2 * e, 0, 0], chest: [0.1 * e, 0, 0], neck: [0.08 * e, 0, 0], head: [0.14 * e, 0, 0] }; } },
+  tilt: { dur: 1.8, at: p => { const e = envelope(p, 0.22, 0.7); return { head: [0, 0.05 * e, -0.2 * e], neck: [0, 0, -0.05 * e] }; } },
+  // hand up beside the face, swaying between two fitted arm positions (hand further out / further in)
+  wave: { dur: 2.3, at: (p, t) => {
+    const e = envelope(p, 0.18, 0.78), k = 0.5 + 0.5 * Math.sin(t * Math.PI * 2 * 1.8);
+    const mix = (a, b) => a.map((v, i) => (v + (b[i] - v) * k) * e);
+    return { rightUpperArm: mix([0.09, 0.86, -0.8], [0.05, 0.89, -0.8]), rightLowerArm: mix([0, 2.82, -0.95], [0, 2.48, -0.76]) };
+  } },
+};
 
 export class AvatarController {
   constructor(container) {
@@ -30,10 +72,14 @@ export class AvatarController {
 
     this.activity = "idle";
     this.weights = { listening: 0, thinking: 0, speaking: 0 };  // each eases towards 1 while it is the activity
+    this.thinkingFor = 0;         // seconds in the current thinking spell
+    this.thinkPose = 0;           // 0..1, how far the hand is up
+    this.gesture = null;          // { name, t, strength } while one plays
     this.emotion = { name: "neutral", strength: 1 };
     this.face = Object.fromEntries(EMOTIONS.map(name => [name, 0]));
     this.mouthTarget = 0;
     this.mouth = 0;
+    this.shape = { aa: 1, ih: 0, ou: 0, ee: 0, oh: 0 };  // vowel mouth blend, eased towards what the voice says
     this.audio = null;            // set by followAudio()
     this.overrides = new Map();   // set by setExpression(), for the test page
     this.blink = { wait: 1.5, at: -1 };
@@ -64,7 +110,7 @@ export class AvatarController {
     if (this.vrm) disposeVRM(this.vrm);
     this.vrm = vrm;
     this.scene.add(vrm.scene);
-    this.bones = Object.fromEntries(BONES.map(name => [name, vrm.humanoid.getNormalizedBoneNode(name)]));
+    this.bones = Object.fromEntries([...BONES, ...FINGERS].map(name => [name, vrm.humanoid.getNormalizedBoneNode(name)]));
     if (vrm.lookAt) vrm.lookAt.target = this.lookTarget;
 
     // where the top of the head is, for framing
@@ -89,6 +135,11 @@ export class AvatarController {
     this.activity = ACTIVITIES.includes(activity) ? activity : "idle";
   }
 
+  /** One-off movement: nod | bow | tilt | wave. strength 0..1 scales it; a new one replaces one still playing. */
+  playGesture(name, strength = 1) {
+    if (GESTURES[name]) this.gesture = { name, t: 0, strength: Math.min(1, Math.max(0, strength)) };
+  }
+
   /** neutral | happy | angry | sad | relaxed | surprised, cross-faded. strength 0..1 scales the expression. */
   setEmotion(name, strength = 1) {
     this.emotion = EMOTIONS.includes(name) ? { name, strength: Math.min(1, Math.max(0, strength)) } : { name: "neutral", strength: 1 };
@@ -99,6 +150,7 @@ export class AvatarController {
     this.audio?.close();
     this.audio = mediaStreamTrack ? listenToTrack(mediaStreamTrack) : null;
     this.mouthTarget = 0;
+    if (!this.audio) this.shape = { aa: 1, ih: 0, ou: 0, ee: 0, oh: 0 };  // setMouthOpen() drives plain aa
   }
 
   /** Mouth opening 0..1, for when nothing is being followed. */
@@ -209,11 +261,34 @@ export class AvatarController {
     b.rightLowerArm?.rotation.set(0, 0.22, 0);
     b.leftHand?.rotation.set(0, 0, -0.08);
     b.rightHand?.rotation.set(0, 0, 0.08);
+    for (const name of FINGERS) b[name]?.rotation.set(0, 0, 0);
+
+    // thinking pose, once thinking has lasted a moment; it eases out as the answer starts
+    this.thinkingFor = this.activity === "thinking" ? this.thinkingFor + dt : 0;
+    const handUp = this.thinkingFor > THINK_POSE_AFTER ? 1 : 0;
+    this.thinkPose += (handUp - this.thinkPose) * ease(handUp ? 6 : 4, dt);
+    this.addRotations(POSES.think, this.thinkPose);
+
+    const g = this.gesture;
+    if (g) {
+      const { dur, at } = GESTURES[g.name];
+      g.t += dt;
+      if (g.t >= dur) this.gesture = null;
+      else this.addRotations(at(g.t / dur, g.t), g.strength);
+    }
 
     // eyes: on the viewer, except while thinking
     const cam = this.camera.position;
     this.lookGoal.set(cam.x + 0.9 * w.thinking, cam.y + 0.5 * w.thinking, cam.z);
     this.lookTarget.position.lerp(this.lookGoal, ease(6, dt));
+  }
+
+  addRotations(rotations, weight) {
+    if (weight < 0.001) return;
+    for (const name in rotations) {
+      const bone = this.bones[name], [x, y, z] = rotations[name];
+      bone?.rotation.set(bone.rotation.x + x * weight, bone.rotation.y + y * weight, bone.rotation.z + z * weight);
+    }
   }
 
   /** Face: emotion cross-fade, blinking, mouth. */
@@ -244,10 +319,15 @@ export class AvatarController {
     // VRoid's happy face already closes the eyes and this model lets expressions add up, so a blink on top overshoots
     face.setValue("blink", lids * (1 - Math.min(1, this.face.happy * 1.5)));
 
-    if (this.audio) this.mouthTarget = this.audio.level();
+    let shapeGoal = null;
+    if (this.audio) ({ level: this.mouthTarget, shape: shapeGoal } = this.audio.read());
     // open fast, close a little slower: follows syllables without chattering
-    this.mouth += (this.mouthTarget - this.mouth) * ease(this.mouthTarget > this.mouth ? 32 : 14, dt);
-    face.setValue("aa", this.mouth * (1 - 0.5 * this.face.happy));  // the happy face already opens the mouth
+    this.mouth += (this.mouthTarget - this.mouth) * ease(this.mouthTarget > this.mouth ? 22 : 14, dt);
+    const open = this.mouth * MOUTH_MAX * (1 - 0.5 * this.face.happy);  // the happy face already opens the mouth
+    for (const v in this.shape) {
+      if (shapeGoal) this.shape[v] += (shapeGoal[v] - this.shape[v]) * ease(18, dt);  // vowels change about as fast as syllables
+      face.setValue(v, open * this.shape[v] * MOUTH_SIZE[v]);
+    }
 
     for (const [name, value] of this.overrides) face.setValue(name, value);
   }

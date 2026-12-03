@@ -12,6 +12,7 @@ dependencies = [
     "aiohttp>=3.14.5",
     "python-dotenv>=1.0.0",
     "livekit-plugins-elevenlabs>=1.8.6",
+    "budoux>=0.9.3",
 ]
 
 [dependency-groups]

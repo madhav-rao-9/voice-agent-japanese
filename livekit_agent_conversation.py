@@ -3,7 +3,7 @@ from livekit import agents
 from livekit.agents import Agent, AgentSession, tts
 from livekit.agents import llm
 from livekit.plugins import anthropic, deepgram, elevenlabs
-from voicevox_tts import JapaneseSentenceTokenizer, VoicevoxTTS, tiny_first_tokenizer
+from voicevox_tts import JapaneseSentenceTokenizer, VoicevoxTTS, phrase_first_tokenizer
 from learner_profile import load_profile
 from emotion_tags import MoodFilter
 import os, asyncio, json, logging, sqlite3, subprocess, sys
@@ -27,6 +27,7 @@ class Assistant(Agent):
     def __init__(self, profile=None, room=None):
         self._room = room            #where the avatar's mood is published; None in tests
         self._mood_task = None
+        self._replies = 0            #numbers each published gesture, so the same gesture twice still reaches the page
         instructions = """# 役割
         あなたは日本語を勉強している人の会話練習の相手です。
         目的は、ユーザーが日本語でたくさん話せるようになることです。そのために、楽しい会話を続けることを一番大切にしてください。
@@ -39,12 +40,15 @@ class Assistant(Agent):
         - 自分の経験は作らないでください。でも、一般的な感想や意見は言ってもいいです。
         - 質問は毎回しなくても大丈夫です。質問するときは、ユーザーが話した内容に関係のある質問を一つだけしてください。
         - 毎回同じ言葉で始めないでください。「いいですね」ばかりにならないように、反応を変えてください。
+        - 返事は、「へえ、」「わあ、」「なるほど。」「そうなんですね。」のような短い反応から始めてください。はじめの言葉が短いと、声が早く出ます。
 
         # 気持ちのしるし
         - 返事の一番はじめに、その返事の気持ちを表すしるしを一つだけ付けてください。【普通】【うれしい】【びっくり】【かなしい】【おだやか】の中から選んでください。
         - しるしは声には出ません。画面のキャラクターの表情を変えるためのものです。
         - しるしは返事のはじめに一回だけです。文の途中や終わりには付けないでください。
         - 毎回同じしるしにしないで、返事の内容に合うものを選んでください。
+        - 合うときだけ、気持ちのしるしのすぐ後に、動きのしるしを一つ付けてもいいです。【うなずく】（そうですね、わかります）【てをふる】（会話のはじめと終わりのあいさつ）【おじぎ】（お礼やおわび）【くびをかしげる】（よくわからないとき、聞き返すとき）の中から選んでください。
+        - 動きのしるしは、ないのが普通です。たまに使うくらいにしてください。
 
         # 会話の例
         ユーザー「昨日、映画を見るました」
@@ -52,6 +56,9 @@ class Assistant(Agent):
 
         ユーザー「週末は友達とラーメンを食べました」
         「【うれしい】わあ、友達とラーメン、楽しそうですね！最近寒いから、温かいラーメンは本当においしいですよね。何味のラーメンでしたか？」
+
+        ユーザー「今日はありがとうございました。またね」
+        「【うれしい】【てをふる】こちらこそ、ありがとうございました！また話しましょうね。」
 
         ユーザー「仕事がとても忙しいです」
         「【かなしい】それは大変ですね。忙しいと、休みの日もゆっくりできないですよね。最近、毎日遅くまで働いていますか？」"""
@@ -80,8 +87,8 @@ class Assistant(Agent):
         super().__init__(instructions=instructions)
 
     async def llm_node(self, chat_ctx, tools, model_settings):
-        """Takes the mood marker (【うれしい】 …) out of the reply as it streams, before it is spoken,
-        captioned or stored in the history, and passes the mood on to the avatar."""
+        """Takes the mood and gesture markers (【うれしい】【てをふる】 …) out of the reply as it streams, before it
+        is spoken, captioned or stored in the history, and passes them on to the avatar."""
         mood = MoodFilter()
         shown = False
         async for chunk in Agent.default.llm_node(self, chat_ctx, tools, model_settings):
@@ -89,22 +96,25 @@ class Assistant(Agent):
                 chunk.delta.content = mood.feed(chunk.delta.content)
             elif isinstance(chunk, str):
                 chunk = mood.feed(chunk)
-            if mood.emotion and not shown:
+            if mood.emotion and not shown:  #set once the text starts, so the gesture is known by then too
                 shown = True
-                self._show_mood(mood.emotion)
+                self._show_mood(mood.emotion, mood.gesture)
             if chunk != "":
                 yield chunk
         rest = mood.flush()  #text held back in case it was a marker
         if rest:
             yield rest
 
-    def _show_mood(self, emotion):
+    def _show_mood(self, emotion, gesture=None):
         #the browser reads this participant attribute (index.html); console mode has no room to tell.
         #Not awaited: a slow or failed update should cost a facial expression, never delay the voice
         try:
             if self._room is None or not self._room.isconnected():
                 return
-            self._mood_task = asyncio.create_task(self._room.local_participant.set_attributes({"avatar.emotion": emotion}))
+            #sent for every reply, gesture or not, so a reply generated early and then dropped can't leave one behind
+            self._replies += 1
+            self._mood_task = asyncio.create_task(self._room.local_participant.set_attributes(
+                {"avatar.emotion": emotion, "avatar.gesture": f"{gesture or ''}#{self._replies}"}))
             self._mood_task.add_done_callback(lambda task: task.cancelled() or task.exception())
         except Exception:
             pass
@@ -112,10 +122,11 @@ class Assistant(Agent):
 def make_tts() -> tts.TTS:
     """TTS_ENGINE=aivis: local AivisSpeech (must be running); elevenlabs (default): cloud, for deployment."""
     engine = os.getenv("TTS_ENGINE", "elevenlabs").strip().lower()
+    logger.info("tts engine: %s", engine)
     if engine == "aivis":
         return tts.StreamAdapter(  # AivisSpeech can't stream, so the reply is synthesized chunk by chunk
             tts=VoicevoxTTS(speaker=1878365376, base_url=os.getenv("AIVIS_URL", "http://127.0.0.1:10101")),  # コハク/ノーマル
-            sentence_tokenizer=tiny_first_tokenizer(),  # tiny first chunk: first audio ≈0.5s instead of ≈0.9s
+            sentence_tokenizer=phrase_first_tokenizer(),  # per clause; a long first clause is cut between phrases
         )
     if engine == "elevenlabs":
         return elevenlabs.TTS(  #streams over a websocket; key from ELEVEN_API_KEY
@@ -222,7 +233,7 @@ async def entrypoint(ctx: agents.JobContext):
     await session.generate_reply(
         instructions="""短く挨拶して、日本語の会話練習を手伝えてうれしいと伝えてください。
         質問はしないでください。
-        例：「【うれしい】こんにちは！今日は一緒に日本語で話しましょう。」
+        例：「【うれしい】【てをふる】こんにちは！今日は一緒に日本語で話しましょう。」
         毎回、例と同じ言い方にしないでください。"""
     )
 

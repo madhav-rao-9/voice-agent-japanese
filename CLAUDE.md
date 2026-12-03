@@ -10,7 +10,7 @@ A voice AI agent for improving Japanese conversational skill: talk freely, get g
 - **Voice pipeline:** LiveKit Agents framework (`livekit-agents`)
 - **STT + turn-taking:** Deepgram Flux (`deepgram.STTv2`, model `flux-general-multi`, `language_hint=["ja"]`) via `livekit-plugins-deepgram`. Flux transcribes and decides when the user's turn is over (`turn_detection="stt"`, `endpointing.min_delay=0` so LiveKit adds no wait of its own; Flux's own silence fallback is 3 s). `eot_threshold=0.85` (default 0.7 ended turns at learners' thinking pauses) and `eager_eot_threshold=0.5` (starts the reply on Flux's "probably done" signal via LiveKit preemptive generation, discarded if the user keeps talking; 0.3 started too many). First Flux session at 0.7/0.3: replies 0.79–2.38 s, ≈1.5 s median. Replaced nova-3 + Silero VAD + `MultilingualModel` + a 0.5–5 s endpointing wait, which caused most of the 4–5 s replies
 - **LLM (conversation):** Claude Sonnet 5.5 (`claude-sonnet-5-5`) via `livekit-plugins-anthropic`, key from `CLAUDE_API_KEY` (the plugin defaults to `ANTHROPIC_API_KEY`, so it is passed explicitly). `VoiceClaude` sends `output_config.effort = "low"`: by default Sonnet 5.5 thinks before every reply (first token ≈2.7–3.9s on a 30-turn conversation); low effort skips that (≈0.5–0.8s) with similar replies. `thinking: between_tools` was as fast but dropped the avatar's mood marker. Prompt caching is on (`caching="ephemeral"`)
-- **TTS:** chosen by `TTS_ENGINE` in `.env` (`make_tts()` in `livekit_agent_conversation.py`): `elevenlabs` (default, for deployment) or `aivis` (local AivisSpeech at `AIVIS_URL`, default `http://127.0.0.1:10101`, speaker コハク/ノーマル `1878365376`; must be running). AivisSpeech can't stream, so it is wrapped in `tts.StreamAdapter` with `tiny_first_tokenizer()` from `voicevox_tts.py`: the first chunk is the first clause or 6 characters, whichever comes first, then one clause per chunk (first audio 0.51 s p50 vs 0.89 s with the old split, see the TTS latency eval). ElevenLabs via `livekit-plugins-elevenlabs`, model `eleven_v4_turbo` (picked by ear over `eleven_flash_v2_5`, `eleven_multilingual_v2`, `eleven_v3`, `eleven_v3_conversational`; first audio ≈0.4s; goes through ElevenLabs' text-to-dialogue API), `language="ja"`, `encoding="mp3_44100_128"` (the highest-quality format on the Starter plan, and the one the ElevenLabs site plays; the default `mp3_22050_32` sounds crunchy; `pcm_44100` needs Pro), key from `ELEVEN_API_KEY`, voice from `ELEVEN_VOICE_ID` (plugin default voice if unset). Streams over a websocket; `JapaneseSentenceTokenizer` is passed as `word_tokenizer` because the default (blingfire) splits on spaces/Western punctuation. `avatar_test.html` uses AivisSpeech for its lip-sync check either way
+- **TTS:** chosen by `TTS_ENGINE` in `.env` (`make_tts()` in `livekit_agent_conversation.py`): `elevenlabs` (default, for deployment) or `aivis` (local AivisSpeech at `AIVIS_URL`, default `http://127.0.0.1:10101`, speaker コハク/ノーマル `1878365376`; must be running). AivisSpeech can't stream, so it is wrapped in `tts.StreamAdapter` with `phrase_first_tokenizer()` from `voicevox_tts.py`: one clause per chunk (cut on 。、！？); a first clause still open after 12 characters (`PHRASE_FIRST`) is cut at a phrase boundary from BudouX (`split_phrases`), never inside a word. Each chunk is synthesized on its own and gets its own pitch contour, so a cut inside a word breaks its pitch accent: the earlier tiny-first chunker (hard cut after 6 characters) turned 「それはよかったです！」 into 「それはよかっ」+「たです！」. The prompt asks for a short opening reaction (へえ、/ なるほど。) so the first chunk is short anyway. ElevenLabs via `livekit-plugins-elevenlabs`, model `eleven_v4_turbo` (picked by ear over `eleven_flash_v2_5`, `eleven_multilingual_v2`, `eleven_v3`, `eleven_v3_conversational`; first audio ≈0.4s; goes through ElevenLabs' text-to-dialogue API), `language="ja"`, `encoding="mp3_44100_128"` (the highest-quality format on the Starter plan, and the one the ElevenLabs site plays; the default `mp3_22050_32` sounds crunchy; `pcm_44100` needs Pro), key from `ELEVEN_API_KEY`, voice from `ELEVEN_VOICE_ID` (plugin default voice if unset). Streams over a websocket; `JapaneseSentenceTokenizer` is passed as `word_tokenizer` because the default (blingfire) splits on spaces/Western punctuation. `avatar_test.html` uses AivisSpeech for its lip-sync check either way
 - **No VAD:** `vad=None` is passed explicitly (omitting it makes LiveKit load Silero). Barge-in comes from Flux's interim transcripts, and LiveKit's adaptive interruption (LiveKit Cloud only, 401 locally) is never selected without a VAD
 - **Grammar feedback:** `grammar_police.py` — Claude Sonnet 5.5 (`claude-sonnet-5-5`) reviews user turns in `transcripts.db`, maps mistakes to `bunpro_grammar_points.csv`, writes to the `grammar_feedback` table (including the turn's text and a full corrected sentence); one API call per session, tracked (with session-level patterns) in `grammar_sessions`
 - **Learner profile:** `learner_profile.py` — one Sonnet call per rebuild (details below); injected into the agent's instructions under 「# ユーザーについて」 at session start
@@ -19,9 +19,9 @@ A voice AI agent for improving Japanese conversational skill: talk freely, get g
 
 | File | Role |
 |---|---|
-| `livekit_agent_conversation.py` | The agent: `Assistant` (system prompt + injected profile; `llm_node` strips the mood marker and publishes it as `avatar.emotion`), `entrypoint` (pipeline config, greeting), shutdown callback that saves the transcript and starts `grammar_police.py` |
-| `emotion_tags.py` | `MoodFilter`: removes the leading mood marker (【うれしい】 …) from a streamed reply and maps it to a VRM expression. `uv run python emotion_tags.py` runs its self-check |
-| `voicevox_tts.py` | AivisSpeech `VoicevoxTTS` plugin (`/audio_query` → `/synthesis`, HTTP errors raised as LiveKit `APIError`s so they are retried); `JapaneseSentenceTokenizer` (splits on 。、！？, used for ElevenLabs); `plan_chunks` / `ScheduledChunker` (chunk-size schedules) and `tiny_first_tokenizer()` (used for AivisSpeech) |
+| `livekit_agent_conversation.py` | The agent: `Assistant` (system prompt + injected profile; `llm_node` strips the mood and gesture markers and publishes them as `avatar.emotion` / `avatar.gesture`), `entrypoint` (pipeline config, greeting), shutdown callback that saves the transcript and starts `grammar_police.py` |
+| `emotion_tags.py` | `MoodFilter`: removes the leading mood marker (【うれしい】 …) and optional gesture marker (【てをふる】 …) from a streamed reply and maps them to a VRM expression and an `AvatarController` gesture. `uv run python emotion_tags.py` runs its self-check |
+| `voicevox_tts.py` | AivisSpeech `VoicevoxTTS` plugin (`/audio_query` → `/synthesis`, HTTP errors raised as LiveKit `APIError`s so they are retried); `JapaneseSentenceTokenizer` (splits on 。、！？, used for ElevenLabs); `plan_chunks` / `ScheduledChunker` (chunk-size schedules, optional phrase-boundary or hard first cut), `split_phrases` (BudouX) and `phrase_first_tokenizer()` (used for AivisSpeech) |
 | `grammar_police.py` | Post-session grammar analysis; owns `grammar_feedback` / `grammar_sessions` schema and migrations; rebuilds the profile after analyzing |
 | `learner_profile.py` | Builds and loads the learner profile; owns the `learner_profile` schema and migrations |
 | `review.py` | CLI viewer for mistakes; `session_review()` returns one session as a dict (used by `ui_server.py`), `print_session()` renders it (also used by `grammar_police.py` for its log output) |
@@ -29,11 +29,11 @@ A voice AI agent for improving Japanese conversational skill: talk freely, get g
 | `ui_server.py` | Browser UI backend (stdlib `http.server`): serves `index.html`, the avatar files (`/avatar/*.js`, `/models/avatar.vrm`, `/avatar-test`), `GET /api/token` (LiveKit token + new `jp-…` room), `GET /api/review?room=` (`saving` → `analyzing` → `done` + `review.session_review` data + `card`), `GET /api/stats` (`stats.compute_stats`) |
 | `tests/test_pipeline.py` | pytest tests for `save_feedback` (untrusted model ids), the short-session skip, rollback on a failed save, `compute_stats` counts and `streaks`. Scratch SQLite DB and stubbed API/CSV, so no keys or CSV needed |
 | `evals/tts_latency.py` | TTS latency eval: the same 10 Japanese replies, streamed in at a simulated Claude speed (40 chars/s), through each TTS setup via `tts.stream()`. Measures first audio, playback stalls and finish time per config (AivisSpeech chunking strategies via `ScheduledChunker` from `voicevox_tts.py`, and ElevenLabs as the agent uses it). Results in `evals/results/` (gitignored) |
-| `tests/test_tts_eval.py` | pytest tests for the AivisSpeech chunking (`plan_chunks`, `ScheduledChunker`, `tiny_first_tokenizer`) and the eval's stall maths |
-| `stats.py` | Progress statistics: `compute_stats()` (heatmap, streaks, weekly volume/accuracy/mistake types, correct rate, weak spots, fixed points, turn length, topics) and `session_card()` for the end-of-session card. `uv run python stats.py` prints the JSON |
-| `index.html` | Browser UI (Frutiger Aero theme: static marbled blue-green swirl background, glass pane, nav rail 練習/記録): one gel orb (`#btn`) is Start/Stop, shows the agent state by colour/motion and the mic level (`--level` on `#stage`); layout switches on `body[data-phase|data-state|data-view]`; live captions, end-of-session review with session card; Statistics view (`#stats`) with hand-written SVG charts. Plain JS, `livekit-client` UMD pinned on jsDelivr. 3D avatar beside the captions (see Avatar) |
+| `tests/test_tts_eval.py` | pytest tests for the AivisSpeech chunking (`plan_chunks`, `ScheduledChunker`, `phrase_first_tokenizer`: short clauses go out whole, long ones are cut between phrases) and the eval's stall maths |
+| `stats.py` | Progress statistics: `compute_stats()` (heatmap, streaks, weekly volume/accuracy/mistake types, correct rate, weak spots, fixed points, turn length) and `session_card()` for the end-of-session card. `uv run python stats.py` prints the JSON |
+| `index.html` | Browser UI (Frutiger Aero theme: static marbled blue-green swirl background, glass pane, nav rail 練習/記録): one gel orb (`#btn`) is Start/Stop, shows the agent state by colour/motion and the mic level (`--level` on `#stage`); layout switches on `body[data-phase|data-state|data-view]`; live captions, end-of-session review with session card; Statistics view (`#stats`) with hand-written SVG charts. The native scrollbar of `#scroll` is hidden; `#sbar` is a clear glass pill placed by JS that shows while scrolling and can be dragged. Plain JS, `livekit-client` UMD pinned on jsDelivr. 3D avatar beside the captions (see Avatar) |
 | `avatar/` | The avatar, as plain ES modules: `AvatarController.js` (the only thing a page talks to), `vrmLoader.js`, `lipSync.js` |
-| `avatar_test.html` | The model on its own at `/avatar-test`: buttons for every emotion and agent state, mouth sliders, and a line spoken through AivisSpeech to check lip-sync |
+| `avatar_test.html` | The model on its own at `/avatar-test`: buttons for every emotion, agent state and gesture, mouth sliders, and a line spoken through AivisSpeech to check lip-sync |
 | `models/` | The `.vrm` model (gitignored, `*.vrm`) |
 
 ## Data flow
@@ -59,7 +59,7 @@ Never commit it — it contains personal conversations (`*.db` is gitignored). S
 - Agent style: です・ます, 2–4 sentences, react to specifics, at most one question, correct one mistake gently after responding to content, no invented personal experiences, no romaji/alphabet (output is spoken).
 - Memory rule: 「覚えていることは自然なときだけ使ってください」 — use facts naturally, don't recite the profile; plus a nudge not to keep returning to old topics.
 - Grammar analysis rules treat spoken Japanese leniently: casual/polite/keigo are all valid registers; natural particle drops, contractions (〜てる, 〜ちゃう), inverted order, fillers and sentence-final particles are not mistakes. `register` issues are only wrong keigo or jarring switches within one utterance. ASR errors → `asr_unclear`, no issues.
-- Mood marker: each reply starts with one of 【普通】【うれしい】【びっくり】【かなしい】【おだやか】 (Japanese brackets, so it doesn't fight the no-alphabet rule). `Assistant.llm_node` removes it before TTS, captions and `session.history`, so it is never spoken and never reaches `transcripts.db`.
+- Mood marker: each reply starts with one of 【普通】【うれしい】【びっくり】【かなしい】【おだやか】 (Japanese brackets, so it doesn't fight the no-alphabet rule). It may be followed by one gesture marker, 【うなずく】【てをふる】【おじぎ】【くびをかしげる】 (nod, wave, bow, tilt); the prompt says most replies have none. Only markers before the text count. `Assistant.llm_node` removes them before TTS, captions and `session.history`, so they are never spoken and never reach `transcripts.db`.
 - Structured output: both Sonnet calls use `output_config={"format": {"type": "json_schema", ...}}` and raise if `stop_reason == "max_tokens"`.
 
 ### Learner profile details
@@ -86,20 +86,29 @@ TTS latency eval (AivisSpeech must be running for `aivis-*` configs; `ELEVEN_API
 
 ```bash
 uv run python evals/tts_latency.py                 # all configs, 3 repeats
-uv run python evals/tts_latency.py --only aivis-tiny-first,eleven-v4-turbo --repeats 1 --save-wav
+uv run python evals/tts_latency.py --only aivis-phrase-first,eleven-v4-turbo --repeats 1 --save-wav
 ```
 
 Results on this Mac (2026-12-02, 30 replies per config, 40 chars/s; first audio is measured from the first text pushed, so it includes waiting for the first chunk's text):
 
 | Config | First audio p50 / p95 | Stalls per reply (mean) | Done p50 |
 |---|---|---|---|
-| `aivis-current` (split on 。、！？, the old agent setup) | 0.89 / 2.47 s | 0.06 s | 3.10 s |
-| `aivis-tiny-first` (first chunk = first clause or 6 chars, then per clause) | **0.51 / 0.60 s** | 0.15 s | 2.99 s |
+| `aivis-current` (`JapaneseSentenceTokenizer`, the first AivisSpeech setup) | 0.89 / 2.47 s | 0.06 s | 3.10 s |
+| `aivis-tiny-first` (first clause or a hard cut after 6 chars, then per clause; splits words) | 0.51 / 0.60 s | 0.15 s | 2.99 s |
 | `aivis-tiny-grow` (tiny first, then ≥20, ≥40 chars) | 0.54 / 0.68 s | 0.74 s (gaps: a 20-char chunk renders slower than the tiny one plays) | 3.22 s |
 | `aivis-whole` (one request) | 3.83 / 4.58 s | 0 | 3.83 s |
 | `eleven-v4-turbo` (current agent) | 0.44 / 0.98 s | 0 | 2.06 s |
 
-A tiny first chunk brings AivisSpeech's first audio to within ~0.07 s of ElevenLabs (and a lower p95). The old chunking's p95 came from replies whose first clause was long.
+Re-run the same day with the phrase-boundary cut (30 replies per config):
+
+| Config | First audio p50 / p95 | Stalls per reply (mean) | Done p50 |
+|---|---|---|---|
+| `aivis-current` | 0.91 / 2.44 s | 0.05 s | 2.96 s |
+| `aivis-tiny-first` | 0.47 / 0.64 s | 0.15 s | 3.02 s |
+| `aivis-phrase-first` (agent: per clause, a first clause over 12 chars cut between phrases) | **0.49 / 0.90 s** | 0.15 s | 3.06 s |
+| `aivis-phrase-first-8` (same, over 8 chars) | 0.51 / 0.79 s | 0.17 s | 3.24 s |
+
+Not cutting words costs ~0.02 s at p50 and ~0.26 s at p95. `aivis-current` is slow because `JapaneseSentenceTokenizer`'s minimum length (4) merges a short opener like 「へえ、」 into the next clause, so the first chunk is long; the chunkers here emit it on its own. None of the eval's replies has a first clause over 12 characters, so the phrase cut itself is covered by the unit tests, not these numbers.
 
 Tests (no API keys or CSV needed):
 
@@ -142,9 +151,10 @@ uv run python ui_server.py                             # open http://localhost:8
 
 A VRM model (VRoid Studio export, VRM 0.x or 1.0) stands beside the captions and acts out the agent's state. three.js `0.180.0` and `@pixiv/three-vrm` `3.5.5` come from jsDelivr through the import map in `index.html` / `avatar_test.html` (keep the two in step); there is still no build step.
 
-- **Boundary:** pages only call `AvatarController` — `load(url)`, `setActivity(idle|listening|thinking|speaking)`, `setEmotion(name, strength)`, `followAudio(mediaStreamTrack)`, `setEnabled(bool)`. Bones and expressions are never touched from `index.html`.
-- **Cues:** `setState()` forwards `lk.agent.state`; the agent's audio track goes to `followAudio` (an analyser that is not connected to the speakers, so playback is untouched; RMS drives the `aa` mouth shape); the agent participant attribute `avatar.emotion` is shown while that reply is spoken and eases back to neutral 4 s later. The attribute only changes when the mood does, so the page re-applies the stored value on every `speaking`.
-- **Motion is procedural** (no animation files): arms lowered from the T-pose, breathing, blinking, eyes on the viewer, a lean while listening, head up and away while thinking.
+- **Boundary:** pages only call `AvatarController` — `load(url)`, `setActivity(idle|listening|thinking|speaking)`, `setEmotion(name, strength)`, `playGesture(nod|bow|tilt|wave, strength)`, `followAudio(mediaStreamTrack)`, `setEnabled(bool)`. Bones and expressions are never touched from `index.html`.
+- **Cues:** `setState()` forwards `lk.agent.state`; the agent's audio track goes to `followAudio` (an analyser that is not connected to the speakers, so playback is untouched; RMS sets how far the mouth opens, capped at `MOUTH_MAX` 0.55 because every VRoid mouth shape at full weight is a shout; the vowel shape comes from the spectrum, see Lip sync below); the agent participant attribute `avatar.emotion` is shown while that reply is spoken and eases back to neutral 4 s later. The attribute only changes when the mood does, so the page re-applies the stored value on every `speaking`. `avatar.gesture` is `"<name>#<n>"` (empty name = none), sent for every reply with a new number, so a repeated gesture still arrives and a preemptive reply that was dropped can't leave one behind; the page plays it when that reply starts `speaking`. While the user talks, the page nods (half strength) when their interim transcript pauses for 0.6 s, at most every 2.5 s.
+- **Lip sync** (`avatar/lipSync.js`): each frame, 12 MFCCs of the voice (the analyser's 1024-point FFT, 24 mel bands 100–5000 Hz) are compared with an average per vowel; the five mouth shapes (`aa ih ou ee oh`) are blended by a softmax over those distances and eased in the controller, with narrow vowels drawn smaller (`MOUTH_SIZE`). The averages were fitted on AivisSpeech コハク saying repeated syllables (かかかか, きききき, …, 10 consonants per vowel; AivisSpeech's `/audio_query` returns placeholder phoneme lengths, so real speech has no timing ground truth). On held-out consonants: the exact vowel ~40–50%, open (a/o) vs spread (i/e) ~75–85%, u weakest. Another voice may need refitting.
+- **Motion is procedural** (no animation files): arms lowered from the T-pose, breathing, blinking, eyes on the viewer, a lean while listening, head up and away while thinking. Once thinking lasts 0.3 s (shorter would flick the hand up and straight down), the `POSES.think` pose fades in: index finger on the chin, other fingers curled, left forearm across the waist. Gestures (`GESTURES`) are short curves added on top of whatever the body is doing. Both are rotations added to the rest pose, exported so `/avatar-test` can tune them live (`import("/avatar/AvatarController.js")`). The arm angles were fitted to target wrist/elbow positions on this model (short arms for its head), so a new model may need them refitted.
 - **Strengths:** VRoid expressions at full weight are stage faces (happy closes the eyes). `EMOTION_STRENGTH` in `index.html` tones them down; this model's expressions add up rather than override, so the controller also damps blink and mouth under `happy`.
 - **Cost:** drawn at most 30 times a second, DPR ≤ 1.5, not at all on the Statistics view. It is always part of the practice view (no on/off switch); `/avatar-test` is the place to try it on its own.
 - **Fallback:** if WebGL, the CDN or the model is missing, the page logs a warning and is the orb-only page.
@@ -174,7 +184,7 @@ Also needed before sharing a public link: HTTPS everywhere (mic access requires 
 
 ## Other planned features
 
-- Avatar: real vowel shapes (AivisSpeech's `/audio_query` returns per-mora vowels and timings; they would have to be synced to WebRTC playout), and animation clips (`.vrma`) for gestures
+- Avatar: a motion-capture idle loop (`.vrma`) instead of the sine-wave idle
 
 ## Env
 

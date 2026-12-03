@@ -41,7 +41,7 @@ load_dotenv(ROOT / ".env")
 from livekit.agents import tokenize, tts, utils  # noqa: E402
 from livekit.plugins import elevenlabs  # noqa: E402
 
-from voicevox_tts import JapaneseSentenceTokenizer, ScheduledChunker, VoicevoxTTS, tiny_first_tokenizer  # noqa: E402
+from voicevox_tts import JapaneseSentenceTokenizer, ScheduledChunker, VoicevoxTTS, phrase_first_tokenizer  # noqa: E402
 
 AIVIS_URL = "http://127.0.0.1:10101"
 AIVIS_SPEAKER = 1878365376       # コハク/ノーマル, as the agent used
@@ -77,8 +77,10 @@ def _eleven(model: str) -> tts.TTS:
 
 
 CONFIGS = {
-    "aivis-current": lambda: _aivis(JapaneseSentenceTokenizer()),      # what the agent used
-    "aivis-tiny-first": lambda: _aivis(tiny_first_tokenizer()),          # what the agent uses with TTS_ENGINE=aivis
+    "aivis-current": lambda: _aivis(JapaneseSentenceTokenizer()),      # split on 。、！？ (the first AivisSpeech setup)
+    "aivis-tiny-first": lambda: _aivis(ScheduledChunker([1], hard_first=6)),  # hard cut after 6 chars: splits words
+    "aivis-phrase-first": lambda: _aivis(phrase_first_tokenizer()),      # what the agent uses with TTS_ENGINE=aivis
+    "aivis-phrase-first-8": lambda: _aivis(ScheduledChunker([1], phrase_first=8)),
     "aivis-tiny-grow": lambda: _aivis(ScheduledChunker([1, 20, 40], hard_first=6)),
     "aivis-whole": lambda: _aivis(ScheduledChunker([float("inf")])),   # one request per reply
     "eleven-v4-turbo": lambda: _eleven("eleven_v4_turbo"),             # what the agent uses

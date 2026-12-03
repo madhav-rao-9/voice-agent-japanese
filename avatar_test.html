@@ -60,6 +60,9 @@
   <h2>Eyes</h2>
   <div class="row"><button id="blink">Blink</button></div>
 
+  <h2>Gestures</h2>
+  <div class="row" id="gestures"></div>
+
   <h2>Mouth</h2>
   <div id="mouths"></div>
 
@@ -114,6 +117,12 @@ strength.oninput = () => { strength.nextElementSibling.textContent = strength.va
 
 group($("activities"), ["idle", "listening", "thinking", "speaking"], name => avatar?.setActivity(name), "idle");
 $("blink").onclick = () => avatar?.blinkNow();
+for (const name of ["nod", "bow", "tilt", "wave"]) {
+  const b = document.createElement("button");
+  b.textContent = name;
+  b.onclick = () => avatar?.playGesture(name);
+  $("gestures").append(b);
+}
 
 // aa is the lip-sync channel; the other vowels are held directly so each mouth shape can be checked
 for (const name of ["aa", "ih", "ou", "ee", "oh"]) {
